@@ -23,7 +23,11 @@ COPY build.zig build.zig.zon ./
 COPY vendor ./vendor
 COPY src ./src
 COPY db ./db
-RUN zig build test && zig build -Doptimize=ReleaseSafe
+# -Dcpu=baseline: without it Zig optimises for the build machine's CPU, and a
+# binary built on a CI server with AVX-512 dies with SIGILL (exit 132) on an
+# ordinary desktop CPU or a Raspberry Pi. Baseline runs on every x86-64 and
+# arm64 machine.
+RUN zig build test && zig build -Doptimize=ReleaseSafe -Dcpu=baseline
 
 FROM ubuntu:24.04
 # tzdata lets TZ take effect: the daily guide refresh time is local time.
