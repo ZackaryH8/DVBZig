@@ -1,0 +1,59 @@
+# DVBZig with Docker Compose.
+#
+#   cp .env.example .env      # or run ./scripts/setup.sh to fill it in for you
+#   docker compose up -d      # downloads the prebuilt image and starts it
+#
+# To build the image from this checkout instead: docker compose up -d --build
+#
+# Every value below can be changed in `.env` without editing this file. See
+# docs/CONFIGURATION.md for what each one does.
+services:
+  dvbzig:
+    # Prebuilt for amd64 and arm64 by .github/workflows/image.yml. `latest` is
+    # the newest release; set DVBZIG_VERSION to pin one (e.g. 0.1.0) or to
+    # `edge` for the newest commit.
+    image: ${DVBZIG_IMAGE:-ghcr.io/zackaryh8/dvbzig}:${DVBZIG_VERSION:-latest}
+    # Used only by `docker compose up --build` or `docker compose build`.
+    build: .
+    container_name: ${DVBZIG_CONTAINER_NAME:-dvbzig}
+    # Host networking is required: Plex finds tuners by UDP broadcast on port
+    # 65001, which does not cross a Docker bridge network. It also means the
+    # port is chosen with DVBZIG_PORT below, not with a `ports:` mapping.
+    network_mode: host
+    # Run as the host user that owns the data directory, so the database is
+    # readable and writable from both sides. ./scripts/setup.sh fills these in.
+    user: "${DVBZIG_UID:-10001}:${DVBZIG_GID:-10001}"
+    # Bind the DVB directory so device nodes created by a USB hot-plug remain
+    # visible after the container starts. `devices:` alone grants only the
+    # nodes that existed at creation time.
+    volumes:
+      - type: bind
+        source: /dev/dvb
+        target: /dev/dvb
+        read_only: true
+      - ${DVBZIG_DATA_PATH:-./data}:/var/lib/dvbzig
+    # Linux DVB character devices use major 212. This permits USB tuners added
+    # after startup without giving the service privileged-container access.
+    device_cgroup_rules:
+      - 'c 212:* rwm'
+    # Match the host group that owns /dev/dvb frontend nodes (normally video,
+    # GID 44). Check with: stat -c %g /dev/dvb/adapter0/frontend0
+    group_add:
+      - "${DVBZIG_DVB_GID:-44}"
+    environment:
+      DVBZIG_HTTP_PORT: "${DVBZIG_PORT:-6565}"
+      DVBZIG_BIND_ADDRESS: "${DVBZIG_BIND_ADDRESS:-}"
+      # Empty means "use the built-in default": every private and loopback
+      # range, which covers a Plex container on a Docker bridge and 10.x LANs.
+      DVBZIG_TRUSTED_NETWORKS: "${DVBZIG_TRUSTED_NETWORKS:-}"
+      DVBZIG_TUNER_LINGER_SECONDS: "${DVBZIG_TUNER_LINGER_SECONDS:-30}"
+      DVBZIG_FAST_START_SECONDS: "${DVBZIG_FAST_START_SECONDS:-5}"
+      DVBZIG_INSTANCE_NAME: "${DVBZIG_INSTANCE_NAME:-}"
+      DVBZIG_COOKIE_SECURE: "${DVBZIG_COOKIE_SECURE:-0}"
+      DVBZIG_LOG_LEVEL: "${DVBZIG_LOG_LEVEL:-}"
+      DVBZIG_LOG_FORMAT: "${DVBZIG_LOG_FORMAT:-}"
+      # Local time zone; the daily guide refresh runs at this zone's clock.
+      TZ: "${TZ:-Europe/London}"
+    # DVBZig drains streams and releases tuners on SIGTERM; give it time.
+    stop_grace_period: 20s
+    restart: unless-stopped

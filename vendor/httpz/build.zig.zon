@@ -1,0 +1,15 @@
+.{
+    .name = .httpz,
+    .paths = .{ "", "../metrics", "../websocket" },
+    .version = "0.0.0",
+    .fingerprint = 0x472add02ac73d53c,
+    .dependencies = .{
+        .metrics = .{
+            .path = "../metrics",
+        },
+        .websocket = .{
+            .path = "../websocket",
+        },
+        // .websocket = .{ .path = "../websocket.zig" },
+    },
+}

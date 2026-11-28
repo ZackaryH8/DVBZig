@@ -1,0 +1,20 @@
+# Keep the build context small and free of local state. Without this file
+# Docker uploads Zig caches (gigabytes), node_modules and live databases.
+.git
+**/.zig-cache
+**/zig-cache
+zig-out
+zig-pkg
+tmp.*
+data
+.local-data
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+web/node_modules
+web/dist
+desktop
+docs
+.env
+.env.*
+*.log

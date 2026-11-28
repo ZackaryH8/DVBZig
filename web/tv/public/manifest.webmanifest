@@ -1,0 +1,17 @@
+{
+  "name": "DVBZig TV",
+  "short_name": "DVBZig TV",
+  "start_url": "/tv/",
+  "scope": "/tv/",
+  "display": "standalone",
+  "background_color": "#0a4794",
+  "theme_color": "#0a4794",
+  "icons": [
+    {
+      "src": "/tv/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

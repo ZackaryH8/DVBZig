@@ -1,0 +1,221 @@
+/*
+ * DVBZig TV: a set-top-box interface. Everything is drawn on a fixed 16:9
+ * stage and sized in container-query units (cqw/cqh), so the proportions are
+ * the same on a 720p WebView, a 4K TV or a desktop window.
+ *
+ * The look is the classic British satellite-box guide: deep blue glass, white
+ * type, a yellow highlight, a mini TV top right and coloured remote keys.
+ */
+:root {
+	color-scheme: dark;
+	font-family: Roboto, 'Segoe UI', 'Helvetica Neue', Arial, ui-sans-serif, system-ui, sans-serif;
+	background: #000;
+	color: #fff;
+
+	--rx-blue-0: #052a63;
+	--rx-blue-1: #083a80;
+	--rx-blue-2: #0e59ae;
+	--rx-blue-3: #1265bf;
+	--rx-line: #74b7ef;
+	--rx-soft: #a8ceff;
+	--rx-muted: #8fb6e0;
+	--rx-yellow: #ffd83a;
+	--rx-yellow-2: #e7a500;
+	--rx-ink: #1c1500;
+	--rx-cell: linear-gradient(180deg, #2368ae, #1a559b);
+	--rx-cell-dim: #12467f;
+	--rx-chosen: linear-gradient(180deg, #ffdc3e, #e9a800);
+	--rx-tab: linear-gradient(180deg, #246db8, #104b98);
+	--rx-panel: #093a7c;
+	--rx-margin: 4.8cqw;
+	--rx-right: 2cqw;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #app { width: 100%; height: 100%; margin: 0; }
+
+body { overflow: hidden; background: #000; }
+
+/* A native host draws video behind the page; let it show through. */
+html.dvbzig-native-video, html.dvbzig-native-video body, html.dvbzig-native-video #app { background: transparent; }
+
+button, input { font: inherit; color: inherit; }
+
+button { -webkit-tap-highlight-color: transparent; cursor: pointer; }
+
+/* Remote navigation draws its own yellow highlight; only real keyboard focus
+   inside forms gets the browser ring. */
+button:focus { outline: none; }
+input:focus-visible { outline: 0.4cqh solid var(--rx-yellow); outline-offset: 0.2cqh; }
+
+/* ---- the stage ------------------------------------------------------- */
+
+.rx-viewport {
+	position: fixed;
+	inset: 0;
+	display: grid;
+	place-items: center;
+}
+
+.rx-stage {
+	container-type: size;
+	position: relative;
+	width: min(100vw, calc(100vh * 16 / 9));
+	height: min(100vh, calc(100vw * 9 / 16));
+	overflow: hidden;
+	color: #fff;
+	font-size: 2.5cqh;
+	line-height: 1.3;
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+/* The blue glass behind every menu page. */
+.rx-backdrop {
+	position: absolute;
+	inset: 0;
+	background:
+		radial-gradient(ellipse at 68% -32%, #4b9de6 0%, transparent 44%),
+		linear-gradient(180deg, #0a4c9d 0%, var(--rx-blue-3) 24%, var(--rx-blue-2) 76%, var(--rx-blue-1) 100%);
+}
+
+/* Cut the mini TV out of the backdrop so native video behind the page shows
+   through. Its position matches .rx-minitv below. */
+.rx-backdrop.has-hole {
+	-webkit-mask-image: linear-gradient(#000, #000), linear-gradient(#000, #000);
+	mask-image: linear-gradient(#000, #000), linear-gradient(#000, #000);
+	-webkit-mask-size: 100% 100%, 22cqw 22cqh;
+	mask-size: 100% 100%, 22cqw 22cqh;
+	-webkit-mask-position: 0 0, 76cqw 9.6cqh;
+	mask-position: 0 0, 76cqw 9.6cqh;
+	-webkit-mask-repeat: no-repeat;
+	mask-repeat: no-repeat;
+	-webkit-mask-composite: xor;
+	mask-composite: exclude;
+}
+
+/* ---- top bar --------------------------------------------------------- */
+
+.rx-top {
+	position: absolute;
+	inset: 0 0 auto;
+	display: flex;
+	align-items: center;
+	height: 8cqh;
+	padding: 0 var(--rx-right) 0 var(--rx-margin);
+	border-bottom: 1px solid #76b7ef77;
+	background: linear-gradient(180deg, #155faa, #0a4794);
+}
+.rx-top-title { font-size: 2.65cqh; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
+.rx-mark {
+	position: absolute;
+	left: 50%;
+	transform: translateX(-50%);
+	font-size: 3.6cqh;
+	font-weight: 800;
+	font-style: italic;
+	letter-spacing: -0.04em;
+	text-shadow: 0 1px 1px #002c60;
+}
+.rx-mark span { color: var(--rx-yellow); font-style: normal; font-weight: 700; font-size: 2.2cqh; margin-left: 0.3cqw; vertical-align: 0.9cqh; letter-spacing: 0.04em; }
+.rx-clock { margin-left: auto; font-size: 2.4cqh; color: #eaf3ff; }
+
+/* ---- the intro strip and mini TV -------------------------------------- */
+
+.rx-intro {
+	position: absolute;
+	left: var(--rx-margin);
+	top: 9.6cqh;
+	width: calc(76cqw - var(--rx-margin) - 3cqw);
+	height: 27cqh;
+	overflow: hidden;
+}
+.rx-intro h2 { margin: 0 0 0.8cqh; font-size: 3.1cqh; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rx-intro p { margin: 0; font-size: 2.6cqh; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 5; line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+.rx-intro b { font-weight: 700; margin-right: 0.6cqw; }
+.rx-intro .rx-flags { margin-top: 1cqh; }
+
+.rx-minitv { position: absolute; left: 76cqw; top: 9.6cqh; width: 22cqw; }
+
+/* ---- the panel: tabs, rows ------------------------------------------- */
+
+.rx-panel {
+	position: absolute;
+	left: var(--rx-margin);
+	right: var(--rx-right);
+	top: 37.5cqh;
+	/* Tabs, the time row and eight 5.2cqh rows, exactly. */
+	height: calc(52.6cqh + 1px);
+	border-top: 1px solid var(--rx-line);
+	box-shadow: 0 1.5cqh 3cqh #00285d55;
+	background: var(--rx-panel);
+	overflow: hidden;
+}
+
+.rx-tabs { display: flex; height: 6.2cqh; overflow: hidden; }
+.rx-tab {
+	flex: 1 1 auto;
+	min-width: 0;
+	padding: 0 0.9cqw;
+	border: 0;
+	border-left: 1px solid #3d7cc4;
+	border-radius: 0;
+	background: var(--rx-tab);
+	font-size: 2.6cqh;
+	white-space: nowrap;
+}
+.rx-tab:first-child { border-left: 0; }
+.rx-tab.active { background: linear-gradient(180deg, #3a86d3, #1d62ad); font-weight: 700; box-shadow: inset 0 -0.45cqh var(--rx-yellow); }
+.rx-tab.chosen { background: var(--rx-chosen); color: var(--rx-ink); font-weight: 700; box-shadow: inset 0 0.35cqh #fff5a5aa; border-left-color: transparent; }
+
+.rx-rows { position: relative; }
+.rx-row {
+	display: flex;
+	align-items: center;
+	gap: 1.2cqw;
+	width: 100%;
+	height: 5.2cqh;
+	padding: 0 1.2cqw;
+	border: 0;
+	border-bottom: 1px solid #0a3a7d;
+	border-radius: 0;
+	background: var(--rx-cell);
+	font-size: 2.5cqh;
+	text-align: left;
+	white-space: nowrap;
+	overflow: hidden;
+}
+.rx-row > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rx-row.dim { background: var(--rx-cell-dim); color: var(--rx-muted); }
+.rx-row.chosen { background: var(--rx-chosen); color: var(--rx-ink); font-weight: 700; }
+.rx-row .num { flex: 0 0 5cqw; font-variant-numeric: tabular-nums; }
+.rx-row .grow { flex: 1 1 auto; }
+.rx-row .side { flex: 0 0 auto; color: var(--rx-soft); font-weight: 400; }
+.rx-row.chosen .side { color: #4b3a00; }
+
+.rx-empty { margin: 3cqh 1.5cqw; font-size: 2.6cqh; color: #cfe4ff; }
+
+/* ---- flags and badges ------------------------------------------------ */
+
+.rx-flags { display: inline-flex; gap: 0.6cqw; vertical-align: middle; }
+.rx-flag {
+	display: inline-block;
+	padding: 0 0.5cqw;
+	border: 1px solid currentColor;
+	border-radius: 0.4cqh;
+	font-size: 1.7cqh;
+	font-weight: 700;
+	line-height: 2.3cqh;
+	letter-spacing: 0.04em;
+	opacity: 0.9;
+}
+.rx-star { color: var(--rx-yellow); }
+
+/* ---- coloured keys --------------------------------------------------- */
+
+.rx-dot { display: inline-block; width: 2.4cqh; height: 2.4cqh; border-radius: 50%; box-shadow: inset 0 0.3cqh 0.3cqh #ffffff99; flex: 0 0 auto; }
+.rx-dot.red { background: #e8392f; }
+.rx-dot.green { background: #57b947; }
+.rx-dot.yellow { background: #f2c31d; }
+.rx-dot.blue { background: #3f6fe0; }

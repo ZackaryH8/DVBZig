@@ -1,0 +1,42 @@
+# systemd unit for running DVBZig without Docker.
+# Install steps are in docs/INSTALL.md ("Install without Docker").
+[Unit]
+Description=DVBZig UK DVB-T/T2 live TV server
+Documentation=file:///usr/share/doc/dvbzig/INSTALL.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=dvbzig
+Group=dvbzig
+# Tuner device nodes under /dev/dvb belong to this group.
+SupplementaryGroups=video
+EnvironmentFile=-/etc/dvbzig/dvbzig.env
+ExecStart=/usr/local/bin/dvbzig
+# Creates /var/lib/dvbzig owned by the service user. Keep DVBZIG_DATA_DIR
+# pointing here unless you also change this line.
+StateDirectory=dvbzig
+StateDirectoryMode=0750
+# Lets the service use a port below 1024 if DVBZIG_HTTP_PORT asks for one.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+# DVBZig drains streams and releases tuners on SIGTERM.
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=5
+
+# Hardening. DVBZig needs /dev/dvb, its data directory and the network.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+DevicePolicy=closed
+DeviceAllow=char-DVB rw
+
+[Install]
+WantedBy=multi-user.target

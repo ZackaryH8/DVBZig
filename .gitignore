@@ -1,0 +1,23 @@
+# Zig build artifacts and package caches
+zig-out/
+zig-cache/
+.zig-cache/
+zig-pkg/
+tmp.*/
+
+# Runtime state (SQLite database, WAL/SHM files, and backups)
+data/
+.local-data/
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+
+# Frontend dependencies and generated production bundle
+web/node_modules/
+web/dist/
+
+# Local configuration and logs
+.env
+.env.*
+!.env.example
+*.log

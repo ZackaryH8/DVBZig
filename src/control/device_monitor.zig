@@ -1,0 +1,181 @@
+const std = @import("std");
+
+const log = std.log.scoped(.devices);
+const database = @import("../db.zig");
+const dvb = @import("../dvb.zig");
+const tuner = @import("tuner_manager.zig");
+
+/// Periodically reconciles the kernel DVB topology.  A polling baseline is
+/// intentional: it works in a container even where udev netlink is not passed
+/// through, and it catches events missed while the process was starting.
+/// Native udev/inotify notifications can be added as a wake-up optimisation
+/// without changing correctness.
+///
+/// This is the one place that probes the hardware. Request handlers read the
+/// latest snapshot instead of running their own discovery, which used to
+/// open every DVB node and a dozen sysfs files on each page poll.
+pub const Monitor = struct {
+    /// Durable signal samples are taken at this interval whether or not
+    /// anyone has the dashboard open, so overnight drop-outs are recorded.
+    pub const sample_interval_seconds: i64 = 60;
+
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    tuners: *tuner.Manager,
+    /// Where to keep signal history; null disables sampling (tests).
+    data_dir: ?[]const u8 = null,
+    mutex: std.Io.Mutex = .init,
+    running: bool = false,
+    worker: ?std.Thread = null,
+    present: [dvb.max_adapters][dvb.max_frontends]bool = @splat(@splat(false)),
+    /// The latest discovery, owned by the monitor.
+    adapters: []dvb.Adapter = &.{},
+    /// Unix seconds of the latest successful discovery.
+    refreshed_at: i64 = 0,
+
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, tuners: *tuner.Manager) Monitor {
+        return .{ .allocator = allocator, .io = io, .tuners = tuners };
+    }
+
+    pub fn start(self: *Monitor) !void {
+        self.reconcileAndLog();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.running) return;
+        self.running = true;
+        self.worker = try std.Thread.spawn(.{}, workerMain, .{self});
+    }
+
+    pub fn deinit(self: *Monitor) void {
+        self.mutex.lockUncancelable(self.io);
+        self.running = false;
+        const worker = self.worker;
+        self.worker = null;
+        self.mutex.unlock(self.io);
+        if (worker) |thread| thread.join();
+        if (self.adapters.len > 0) self.allocator.free(self.adapters);
+        self.adapters = &.{};
+    }
+
+    /// A copy of the latest discovery for the caller to own.
+    pub fn snapshot(self: *Monitor, allocator: std.mem.Allocator) ![]dvb.Adapter {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return allocator.dupe(dvb.Adapter, self.adapters);
+    }
+
+    /// Re-probe now, for an operation that is about to act on the hardware
+    /// and cannot use a 500 ms old view (warm-pin admission).
+    pub fn refreshNow(self: *Monitor) void {
+        self.reconcileAndLog();
+    }
+
+    fn workerMain(self: *Monitor) void {
+        var sample_db: ?database.Database = null;
+        defer if (sample_db) |db| db.deinit();
+        var last_sample: i64 = 0;
+        while (self.isRunning()) {
+            std.Io.sleep(self.io, std.Io.Duration.fromMilliseconds(500), .awake) catch return;
+            if (!self.isRunning()) return;
+            self.reconcileAndLog();
+            const data_dir = self.data_dir orelse continue;
+            const now = std.Io.Clock.real.now(self.io).toSeconds();
+            if (now - last_sample < sample_interval_seconds) continue;
+            last_sample = now;
+            if (sample_db == null) {
+                sample_db = database.Database.init(self.allocator, self.io, data_dir) catch |err| {
+                    log.warn("signal history disabled: {s}", .{@errorName(err)});
+                    self.mutex.lockUncancelable(self.io);
+                    self.data_dir = null;
+                    self.mutex.unlock(self.io);
+                    continue;
+                };
+            }
+            self.recordSamples(sample_db.?);
+        }
+    }
+
+    fn recordSamples(self: *Monitor, db: database.Database) void {
+        var samples: [dvb.max_adapters * dvb.max_frontends]database.SignalSampleInput = undefined;
+        var count: usize = 0;
+        self.mutex.lockUncancelable(self.io);
+        for (self.adapters) |adapter| {
+            for (adapter.frontends[0..adapter.frontend_count]) |frontend| {
+                if (count == samples.len) break;
+                samples[count] = .{
+                    .adapter_index = adapter.index,
+                    .frontend_index = frontend.index,
+                    .locked = frontend.signal.locked,
+                    .strength_percent = frontend.signal.strength_percent,
+                    .cnr_db_milli = frontend.signal.cnr_db_milli,
+                    .cnr_percent = frontend.signal.cnr_percent,
+                    .bit_error_rate_ppb = narrowCounter(frontend.signal.bit_error_rate_ppb),
+                    .uncorrected_blocks = narrowCounter(frontend.signal.uncorrected_blocks),
+                };
+                count += 1;
+            }
+        }
+        self.mutex.unlock(self.io);
+        if (count == 0) return;
+        db.recordSignalSamples(samples[0..count]) catch |err| {
+            log.warn("unable to retain tuner telemetry: {s}", .{@errorName(err)});
+        };
+    }
+
+    fn isRunning(self: *Monitor) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.running;
+    }
+
+    fn reconcileAndLog(self: *Monitor) void {
+        const adapters = dvb.discover(self.allocator, self.io) catch |err| {
+            log.warn("DVB device reconciliation failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.tuners.reconcile(adapters);
+
+        var next: [dvb.max_adapters][dvb.max_frontends]bool = @splat(@splat(false));
+        for (adapters) |adapter| {
+            for (adapter.frontends[0..adapter.frontend_count]) |frontend| {
+                next[adapter.index][frontend.index] = true;
+            }
+        }
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (next, 0..) |adapter, adapter_index| {
+            for (adapter, 0..) |is_present, frontend_index| {
+                const was_present = self.present[adapter_index][frontend_index];
+                if (is_present and !was_present) log.info("DVB frontend added: adapter{d}/frontend{d}", .{ adapter_index, frontend_index });
+                if (!is_present and was_present) log.warn("DVB frontend removed: adapter{d}/frontend{d}", .{ adapter_index, frontend_index });
+            }
+        }
+        self.present = next;
+        if (self.adapters.len > 0) self.allocator.free(self.adapters);
+        self.adapters = adapters;
+        self.refreshed_at = std.Io.Clock.real.now(self.io).toSeconds();
+    }
+};
+
+fn narrowCounter(value: ?u64) ?u32 {
+    if (value) |present| return @intCast(@min(present, std.math.maxInt(u32)));
+    return null;
+}
+
+test "monitor can be constructed without starting a worker" {
+    var tuners = tuner.Manager.init(std.testing.io);
+    var monitor = Monitor.init(std.testing.allocator, std.testing.io, &tuners);
+    monitor.deinit();
+}
+
+test "a snapshot is an owned copy of the latest discovery" {
+    var tuners = tuner.Manager.init(std.testing.io);
+    var monitor = Monitor.init(std.testing.allocator, std.testing.io, &tuners);
+    defer monitor.deinit();
+    monitor.adapters = try std.testing.allocator.alloc(dvb.Adapter, 1);
+    monitor.adapters[0] = .{ .index = 3, .frontend_count = 1 };
+    const copy = try monitor.snapshot(std.testing.allocator);
+    defer std.testing.allocator.free(copy);
+    try std.testing.expectEqual(@as(u8, 3), copy[0].index);
+    try std.testing.expect(copy.ptr != monitor.adapters.ptr);
+}
