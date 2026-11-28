@@ -101,6 +101,21 @@ Create the data folder yourself before the first start. If Docker creates
 it, root owns it, and DVBZig, which doesn't run as root, will refuse to
 start. Every variable is described in [CONFIGURATION.md](CONFIGURATION.md).
 
+### Or use one compose file, without cloning
+
+If you'd rather not clone the repository, copy
+[`examples/docker-compose.yml`](../examples/docker-compose.yml) into an empty
+folder. It has every setting inline. Edit `user:` and `group_add:` for your
+machine, then:
+
+```sh
+mkdir data
+docker compose up -d
+```
+
+To change the port, uncomment `environment:` and `DVBZIG_HTTP_PORT`. DVBZig uses host
+networking, so a `ports:` mapping has no effect.
+
 ### Check it started
 
 The first start downloads the image, which takes a minute or so. Then:

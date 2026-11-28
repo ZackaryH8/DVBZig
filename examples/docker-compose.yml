@@ -1,0 +1,25 @@
+# docker-compose.yml: DVBZig with every setting inline.
+# Start with:  docker compose up -d   then open http://<this-machine>:6565
+services:
+  dvbzig:
+    image: ghcr.io/zackaryh8/dvbzig:latest   # or pin a version, e.g. :0.1.0
+    container_name: dvbzig
+    network_mode: host            # required: Plex finds tuners by UDP broadcast
+    user: "1000:1000"             # your user and group (`id -u`, `id -g`); must own ./data
+    group_add:
+      - "44"                      # group owning your tuners: stat -c %g /dev/dvb/adapter0/frontend0
+    device_cgroup_rules:
+      - 'c 212:* rwm'             # allows DVB tuners, including ones plugged in later
+    volumes:
+      - /dev/dvb:/dev/dvb:ro
+      - ./data:/var/lib/dvbzig    # create it first: mkdir data
+    # Everything below is optional; the defaults are shown.
+    # environment:
+    #   DVBZIG_HTTP_PORT: "6565"          # web console, Plex and stream port
+    #   TZ: "Europe/London"               # time zone for the daily guide refresh
+    #   DVBZIG_TRUSTED_NETWORKS: "..."    # who may use Plex/streams; default: all private ranges
+    #   DVBZIG_TUNER_LINGER_SECONDS: "30" # keep a channel tuned this long after the last viewer
+    #   DVBZIG_INSTANCE_NAME: "DVBZig"    # name for a new install; rename later in Settings
+    #   DVBZIG_LOG_LEVEL: "info"
+    stop_grace_period: 20s
+    restart: unless-stopped

@@ -47,6 +47,9 @@ amd64 and arm64, including Raspberry Pi 4/5). Otherwise run
 sign in as `admin` / `admin`, choose a new password, and follow the three
 setup steps.
 
+Prefer a single compose file to paste into Portainer, Dockge or similar? Use
+[`examples/docker-compose.yml`](examples/docker-compose.yml).
+
 **The full guide, including installing without Docker, connecting Plex and
 troubleshooting, is in [docs/INSTALL.md](docs/INSTALL.md).**
 
