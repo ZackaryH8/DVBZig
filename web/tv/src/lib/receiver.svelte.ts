@@ -34,7 +34,15 @@ export interface Preferences {
 	bannerSeconds: number;
 	clock24: boolean;
 	subtitles: boolean;
+	/// The look: the classic 2014-era box, or the newer Q-style glass.
+	theme: Theme;
 }
+
+export type Theme = 'classic' | 'q';
+export const themes: { key: Theme; label: string }[] = [
+	{ key: 'classic', label: 'Classic' },
+	{ key: 'q', label: 'Q' },
+];
 
 export interface AlertAction {
 	label: string;
@@ -60,9 +68,15 @@ export const player = getHostPlayer();
 export const nativeVideo = player.availability === 'available' && Boolean(player.capabilities?.videoPlane.present);
 /// The host can also shrink that video into the guide's mini TV.
 export const pipVideo = nativeVideo && Boolean(player.capabilities?.videoPlane.positionable);
+/** How the attached remote reaches GUIDE/HOME, and whether it has colour and INFO keys. */
+export const hostRemote = {
+	colourKeys: true,
+	infoKey: true,
+	...(nativeVideo ? player.capabilities?.remote : undefined),
+};
 export const hostSubtitles = nativeVideo && Boolean(player.capabilities?.subtitles);
 
-const defaultPrefs: Preferences = { bannerSeconds: 5, clock24: false, subtitles: false };
+const defaultPrefs: Preferences = { bannerSeconds: 5, clock24: false, subtitles: false, theme: 'classic' };
 
 export const rx = $state({
 	user: null as CurrentUser | null,
@@ -126,6 +140,7 @@ export function restoreLocalState() {
 		? reminders.filter((item): item is Reminder => Boolean(item && typeof item === 'object' && 'programmeId' in item))
 		: [];
 	rx.prefs = { ...defaultPrefs, ...read<Partial<Preferences>>(KEYS.prefs, {}) };
+	if (!themes.some((item) => item.key === rx.prefs.theme)) rx.prefs.theme = defaultPrefs.theme;
 }
 
 export const lastUsername = () => read<string>(KEYS.username, '');

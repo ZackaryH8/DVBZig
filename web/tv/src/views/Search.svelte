@@ -179,6 +179,7 @@
 </script>
 
 <Page
+	layout="wide"
 	title="Search"
 	keys={[{ colour: 'red', label: 'Delete', run: () => press('delete') }]}
 	hint="Spell a title · ▶ to the results · BACK deletes, then returns"

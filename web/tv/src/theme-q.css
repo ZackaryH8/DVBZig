@@ -1,0 +1,247 @@
+/*
+ * The Q look: the newer glass receiver style. Layout and palette follow the
+ * Slyk Q 2026 Edition Enigma2 skin (kiddac), measured on its 1920×1080
+ * screens and converted here to stage units (1 px = 0.0521cqw across,
+ * 0.0926cqh down). Its artwork is used as-is from /tv/themes/q/ (MIT; see
+ * the LICENSE.md there). Its fonts are not: they are a broadcaster's own.
+ * The skin's bitmaps exist only at 1920×1080, which is also the size an
+ * Android TV box (a Shield on a 4K panel included) draws its UI at.
+ *
+ * Every rule is scoped to the stage's data-theme, so the classic look in
+ * app.css is untouched. Page-specific parts live with their components.
+ */
+
+.rx-stage[data-theme='q'] {
+	--rx-blue-0: #023d7e;
+	--rx-blue-1: #014c9a;
+	--rx-blue-2: #0152a4;
+	--rx-blue-3: #0168cb;
+	--rx-line: #4f84bd;
+	--rx-soft: #97c2ed;
+	--rx-muted: #9ab8d8;
+	--rx-title: #fff;
+	--rx-yellow: #f8c800;
+	--rx-ink: #fff;
+	--rx-cyan: #6dcff6;
+	--rx-progress: #44c1fb;
+	--rx-grey: #8d8d8b;
+	/* The highlight: the skin's selection bar (dark navy, a hairline frame
+	   and a white glint mid-way along the top and bottom edges). */
+	--rx-q-select: url('/tv/themes/q/q-menu-2.png') 0 0 / 100% 100% no-repeat, #13345a;
+	--rx-q-select-short: url('/tv/themes/q/q-menu.png') 0 0 / 100% 100% no-repeat, #13345a;
+	--rx-q-frame: none;
+	--rx-chosen: var(--rx-q-select);
+	--rx-cell: transparent;
+	--rx-cell-dim: transparent;
+
+	/* Left column: picture, then the page title. */
+	--rx-tv-x: 2.81cqw;
+	--rx-tv-y: 12.96cqh;
+	--rx-tv-w: 22.71cqw;
+	--rx-tv-h: 22.69cqh;
+	--rx-margin: 28.13cqw;
+	--rx-right: 2.6cqw;
+	--rx-text: 3.06cqh;
+	--rx-pitch: 7.22cqh;
+	--rx-gap-y: 0px;
+	--rx-gap-x: 0px;
+}
+
+/* Lists with tabs and eight rows need a tighter pitch to fit above the keys. */
+.rx-stage[data-theme='q'] .rx-layout-wide { --rx-pitch: 6.3cqh; }
+
+/* ---- background ---------------------------------------------------------- */
+
+.rx-stage[data-theme='q'] .rx-backdrop {
+	background: #0152a4 url('/tv/themes/q/q-bg.png') 0 0 / 100% 100% no-repeat;
+}
+
+/* Two vertical rails bound the left column (leftnav at x 23, rightnav at
+   x 482, each 40 px wide). */
+.rx-rails { display: none; }
+.rx-stage[data-theme='q'] .rx-rails {
+	display: block;
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	background:
+		url('/tv/themes/q/q-left-nav.png') 1.2cqw 0 / 2.08cqw 100% no-repeat,
+		url('/tv/themes/q/q-right-nav.png') 25.1cqw 0 / 2.08cqw 100% no-repeat;
+}
+.rx-stage[data-theme='q'] .rx-layout-guide .rx-rails {
+	z-index: 1;
+	background: url('/tv/themes/q/q-right-nav.png') 25.1cqw 0 / 2.08cqw 100% no-repeat;
+}
+
+/* ---- left column: wordmark, clock, title -------------------------------- */
+
+.rx-stage[data-theme='q'] .rx-top {
+	position: absolute;
+	inset: 0;
+	display: block;
+	height: auto;
+	pointer-events: none;
+}
+.rx-stage[data-theme='q'] .rx-mark {
+	left: 4.79cqw;
+	top: 5.2cqh;
+	transform: none;
+	font-size: 5.4cqh;
+	color: #fff;
+	letter-spacing: -0.04em;
+	text-shadow: 0.1cqw 0.2cqh 0 #0006;
+}
+.rx-stage[data-theme='q'] .rx-mark span { color: #fff; font-size: 2.2cqh; vertical-align: 2.4cqh; }
+.rx-stage[data-theme='q'] .rx-clock {
+	position: absolute;
+	left: 17.7cqw;
+	top: 7.4cqh;
+	margin: 0;
+	font-size: var(--rx-text);
+	text-shadow: 0.05cqw 0.2cqh 0 #000;
+	white-space: nowrap;
+}
+.rx-stage[data-theme='q'] .rx-top-title {
+	position: absolute;
+	left: 5.31cqw;
+	top: 37.04cqh;
+	width: 17.8cqw;
+	font-size: 3.89cqh;
+	line-height: 1.2;
+	text-shadow: 0.1cqw 0.2cqh 0 #0008;
+}
+
+/* ---- mini TV --------------------------------------------------------- */
+
+.rx-stage[data-theme='q'] .rx-minitv .screen {
+	border: 0;
+	border-left: 0.36cqw solid #ffffff22;
+	border-right: 0.36cqw solid #ffffff22;
+	background: linear-gradient(150deg, #0a3c78, #021d42);
+	box-shadow: 0 0.4cqh 1.6cqh #00000066;
+}
+.rx-stage[data-theme='q'] .rx-minitv .screen.live { background: transparent; box-shadow: none; }
+
+/* ---- description, top right --------------------------------------------- */
+
+.rx-stage[data-theme='q'] .rx-intro {
+	left: var(--rx-margin);
+	top: 12.96cqh;
+	width: auto;
+	right: var(--rx-right);
+	height: 19cqh;
+}
+.rx-stage[data-theme='q'] .rx-layout-list .rx-intro { right: auto; width: 52.19cqw; }
+.rx-stage[data-theme='q'] .rx-intro h2 { color: #fff; font-size: 3.6cqh; font-weight: 500; margin-bottom: 0.8cqh; }
+.rx-stage[data-theme='q'] .rx-intro p { -webkit-line-clamp: 3; line-clamp: 3; }
+.rx-stage[data-theme='q'] .rx-intro .rx-flags { color: var(--rx-soft); }
+
+/* ---- the list ----------------------------------------------------------- */
+
+.rx-stage[data-theme='q'] .rx-panel {
+	top: 33.4cqh;
+	bottom: 6.2cqh;
+	height: auto;
+}
+.rx-stage[data-theme='q'] .rx-layout-list .rx-panel { top: 35.56cqh; right: auto; width: 52.19cqw; }
+
+/* Rows are bare text on the glass with a hairline groove between them. */
+.rx-stage[data-theme='q'] .rx-row {
+	position: relative;
+	gap: 0;
+	padding: 0;
+	box-shadow: inset 0 1px #0000001a, inset 0 -1px #ffffff1a;
+}
+.rx-stage[data-theme='q'] .rx-row > * {
+	padding: 0 0.78cqw;
+	background: none;
+	border-top: 0;
+}
+.rx-stage[data-theme='q'] .rx-row.dim > * { background: none; color: var(--rx-muted); }
+.rx-stage[data-theme='q'] .rx-row.chosen {
+	background: var(--rx-q-select);
+	box-shadow: none;
+	z-index: 1;
+}
+.rx-stage[data-theme='q'] .rx-row.chosen > * { background: none; color: #fff; font-weight: 400; }
+.rx-stage[data-theme='q'] .rx-row .side,
+.rx-stage[data-theme='q'] .rx-row.chosen .side { color: var(--rx-soft); }
+.rx-stage[data-theme='q'] .rx-row .grow { line-height: calc(var(--rx-pitch) - 1px); }
+
+/* Tabs are words; the open one is underlined in cyan. */
+.rx-stage[data-theme='q'] .rx-tabs {
+	gap: 2.4cqw;
+	height: 5cqh;
+	padding: 0 0.78cqw;
+	border: 0;
+	background: none;
+	box-shadow: inset 0 -1px #ffffff1a;
+}
+.rx-stage[data-theme='q'] .rx-tab {
+	flex: 0 0 auto;
+	padding: 0 0.4cqw;
+	border: 0;
+	background: none;
+	color: #c6dcf2;
+	font-size: var(--rx-text);
+}
+.rx-stage[data-theme='q'] .rx-tab.active { color: #fff; box-shadow: inset 0 -0.45cqh var(--rx-cyan); font-weight: 500; }
+.rx-stage[data-theme='q'] .rx-tab.chosen { background: var(--rx-q-select-short); box-shadow: none; color: #fff; font-weight: 500; padding: 0 1.2cqw; }
+
+.rx-stage[data-theme='q'] .rx-empty { color: #dbe9f8; font-size: var(--rx-text); }
+
+/* ---- coloured keys: a translucent bar along the bottom ------------------ */
+
+.rx-stage[data-theme='q'] .keys {
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: 5.74cqh;
+	gap: 2.6cqw;
+	padding: 0 var(--rx-right) 0 var(--rx-margin);
+	background: #ffffff1a;
+}
+.rx-stage[data-theme='q'] .keys button,
+.rx-stage[data-theme='q'] .keys .hint { color: #fff; font-size: 2.8cqh; }
+.rx-stage[data-theme='q'] .keys .hint,
+.rx-stage[data-theme='q'] .keys .hint.below { position: static; order: 9; min-width: 0; margin: 0 0 0 auto; overflow: hidden; text-overflow: ellipsis; color: #dbe9f8; }
+.rx-stage[data-theme='q'] .keys button { flex: 0 0 auto; }
+.rx-stage[data-theme='q'] .rx-dot { width: 3.52cqh; height: 3.52cqh; box-shadow: none; background: center / contain no-repeat; }
+.rx-stage[data-theme='q'] .rx-dot.red { background-image: url('/tv/themes/q/key_red.svg'); }
+.rx-stage[data-theme='q'] .rx-dot.green { background-image: url('/tv/themes/q/key_green.svg'); }
+.rx-stage[data-theme='q'] .rx-dot.yellow { background-image: url('/tv/themes/q/key_yellow.svg'); }
+.rx-stage[data-theme='q'] .rx-dot.blue { background-image: url('/tv/themes/q/key_blue.svg'); }
+
+/* ---- pop-ups, notices and messages ------------------------------------- */
+
+.rx-stage[data-theme='q'] .alert,
+.rx-stage[data-theme='q'] .notice,
+.rx-stage[data-theme='q'] .box,
+.rx-stage[data-theme='q'] .toast,
+.rx-stage[data-theme='q'] .digits {
+	border: 0;
+	background: linear-gradient(135deg, #0168cb, #0152a4 55%, #023d7e);
+	box-shadow: inset 0 0 0 1px #ffffff26, 0 1.6cqh 5cqh #000a;
+}
+.rx-stage[data-theme='q'] .alert h2 { background: none; border-bottom: 1px solid #ffffff26; font-weight: 500; }
+.rx-stage[data-theme='q'] .digits strong { color: #fff; }
+.rx-stage[data-theme='q'] .rx-star { color: var(--rx-cyan); }
+.rx-stage[data-theme='q'] .rx-flag { border-radius: 0.3cqh; }
+
+/* A booked reminder shows the skin's red R icon. */
+.rx-stage[data-theme='q'] .rx-badge {
+	width: 2.78cqh;
+	height: 2.78cqh;
+	background: url('/tv/themes/q/record.png') center / contain no-repeat;
+	box-shadow: none;
+	color: transparent;
+}
+
+/* Service icons (HD, SD, S, AD, W) from the skin, used in place of text
+   flags where the Q markup asks for them. */
+.rx-qicon { display: inline-block; height: 2.78cqh; vertical-align: middle; background: center / contain no-repeat; }
+.rx-qicon.hd { width: 2.34cqw; background-image: url('/tv/themes/q/hd.png'); }
+.rx-qicon.sd { width: 2.34cqw; background-image: url('/tv/themes/q/sd.png'); }
+.rx-qicon.s { width: 1.67cqw; background-image: url('/tv/themes/q/subtitles.png'); }
+.rx-qicon.w { width: 1.67cqw; background-image: url('/tv/themes/q/widescreen.png'); }
+.rx-qicon.ad { width: 2.29cqw; height: 3.61cqh; background-image: url('/tv/themes/q/audiodescription.png'); }

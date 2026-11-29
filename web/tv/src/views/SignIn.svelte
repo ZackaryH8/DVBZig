@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount, untrack } from 'svelte';
 	import TopBar from '../components/TopBar.svelte';
 	import { lastUsername, rx, signIn } from '../lib/receiver.svelte';
 
@@ -9,8 +10,10 @@
 	let passField: HTMLInputElement | undefined = $state();
 	let button: HTMLButtonElement | undefined = $state();
 
-	$effect(() => {
-		(username ? passField : userField)?.focus();
+	// Focus once, when the form appears. Reading `username` inside an effect
+	// would re-run it on every keystroke and pull focus to the password box.
+	onMount(() => {
+		(untrack(() => username) ? passField : userField)?.focus();
 	});
 
 	async function submit() {

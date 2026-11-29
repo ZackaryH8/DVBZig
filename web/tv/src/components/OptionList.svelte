@@ -2,6 +2,9 @@
 	export interface Option {
 		label: string;
 		side?: string;
+		/// Extra cells after the label, each its own box (like the Planner's
+		/// rating, status and channel columns). Widths come from `columns`.
+		cells?: string[];
 		dim?: boolean;
 		run: () => void;
 	}
@@ -15,7 +18,8 @@
 		index = $bindable(0),
 		active = true,
 		visible = 8,
-	}: { options: Option[]; index?: number; active?: boolean; visible?: number } = $props();
+		columns = [],
+	}: { options: Option[]; index?: number; active?: boolean; visible?: number; columns?: string[] } = $props();
 
 	let top = $state(0);
 	$effect(() => {
@@ -37,6 +41,7 @@
 			}}
 		>
 			<span class="grow">{option.label}</span>
+			{#each option.cells ?? [] as cell, c (c)}<span class="cell" style:flex="0 0 {columns[c] ?? 'auto'}">{cell}</span>{/each}
 			{#if option.side}<span class="side">{option.side}</span>{/if}
 		</button>
 	{/each}
@@ -46,5 +51,6 @@
 </div>
 
 <style>
+	.list { margin-top: 4.6cqh; }
 	.more { padding: 0.6cqh 1.2cqw; color: var(--rx-soft); font-size: 1.9cqh; text-align: right; }
 </style>

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Page from '../components/Page.svelte';
 	import type { RemoteCommand } from '../lib/remote';
-	import { hostSubtitles, nativeVideo, pipVideo, player, rx, setPreference, showAlert, signOut } from '../lib/receiver.svelte';
+	import { hostSubtitles, nativeVideo, pipVideo, player, rx, setPreference, showAlert, signOut, themes } from '../lib/receiver.svelte';
 
 	interface Setting {
 		label: string;
@@ -14,9 +14,19 @@
 	}
 
 	const bannerChoices = [3, 5, 8, 15];
+	const hostServerPicker = nativeVideo && typeof window.dvbzigTV?.openHostSettings === 'function';
 	let index = $state(0);
 
 	const settings = $derived<Setting[]>([
+		{
+			label: 'Look',
+			blurb: 'Classic is the 2014-era box with yellow highlights. Q is the newer glass style with the mini TV on the left.',
+			value: themes.find((item) => item.key === rx.prefs.theme)?.label ?? 'Classic',
+			step: (direction) => {
+				const at = Math.max(0, themes.findIndex((item) => item.key === rx.prefs.theme));
+				setPreference('theme', themes[(at + direction + themes.length) % themes.length].key);
+			},
+		},
 		{
 			label: 'Banner display time',
 			blurb: 'How long the channel banner stays on screen after you change channel.',
@@ -49,9 +59,12 @@
 		},
 		{
 			label: 'DVBZig server',
-			blurb: 'The DVBZig server this TV is connected to.',
+			blurb: hostServerPicker
+				? 'The DVBZig server this TV is connected to. Press SELECT to choose another.'
+				: 'The DVBZig server this TV is connected to.',
 			value: window.location.host,
-			disabled: true,
+			run: hostServerPicker ? () => void window.dvbzigTV?.openHostSettings?.() : undefined,
+			disabled: !hostServerPicker,
 		},
 		{
 			label: 'Sign out',
@@ -127,6 +140,6 @@
 
 <style>
 	.list { padding-top: 1cqh; }
-	.value { flex: 0 0 34cqw; text-align: right; font-weight: 400; }
+	.value { flex: 0 0 34cqw; justify-content: center; font-weight: 400; }
 	.value i { font-style: normal; margin: 0 0.8cqw; font-size: 2cqh; }
 </style>

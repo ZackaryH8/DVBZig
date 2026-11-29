@@ -66,6 +66,7 @@
 </script>
 
 <Page
+	layout="wide"
 	title="Programme Info"
 	keys={onNow || ended ? [] : [{ colour: 'red', label: target && hasReminder(target.entry.programme.id) ? 'Cancel Reminder' : 'Reminder', run: () => handle({ type: 'red' }) }]}
 	hint="SELECT to choose · BACK to return"

@@ -35,9 +35,6 @@
 			<span class="note">{note}</span>
 		{/if}
 	</div>
-	<div class="reflection" aria-hidden="true">
-		{#if !showingVideo}<span>{rx.current?.name ?? 'DVBZig TV'}</span>{/if}
-	</div>
 </div>
 
 <style>
@@ -46,9 +43,9 @@
 		align-content: center;
 		justify-items: center;
 		gap: 0.6cqh;
-		height: 22cqh;
+		height: var(--rx-tv-h);
 		padding: 0.8cqh;
-		border: 1px solid #9fd0ff;
+		border: 1px solid #6fa6e6;
 		text-align: center;
 		background:
 			repeating-linear-gradient(to bottom, #ffffff0f 0 1px, transparent 1px 3px),
@@ -59,15 +56,4 @@
 	.screen.live { background: transparent; box-shadow: none; }
 	.name { padding: 0 0.5cqw; font-size: 2.5cqh; font-weight: 700; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.note { color: var(--rx-soft); font-size: 1.7cqh; }
-	.reflection {
-		height: 4cqh;
-		display: grid;
-		justify-items: center;
-		overflow: hidden;
-		transform: scaleY(-1);
-		background: linear-gradient(150deg, #1c4f96, #0a2c60);
-		-webkit-mask-image: linear-gradient(to top, #000000aa, transparent 85%);
-		mask-image: linear-gradient(to top, #000000aa, transparent 85%);
-	}
-	.reflection span { font-size: 2.5cqh; font-weight: 700; color: #ffffff90; }
 </style>

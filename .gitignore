@@ -21,3 +21,7 @@ web/dist/
 .env.*
 !.env.example
 *.log
+
+# Locally supplied (licensed) TV font; never commit
+web/tv/public/fonts/local/*
+!web/tv/public/fonts/local/README.md

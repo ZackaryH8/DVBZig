@@ -1,5 +1,9 @@
 import { mount } from 'svelte';
+import '@fontsource/source-sans-3/400.css';
+import '@fontsource/source-sans-3/500.css';
+import '@fontsource/source-sans-3/700.css';
 import './app.css';
+import './theme-q.css';
 import TVApp from './TVApp.svelte';
 
 const target = document.querySelector('#app');

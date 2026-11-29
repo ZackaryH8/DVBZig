@@ -13,12 +13,26 @@
 		children,
 		keys = [],
 		hint = '',
-	}: { title: string; intro: Snippet; children: Snippet; keys?: Key[]; hint?: string } = $props();
+		layout = 'list',
+	}: {
+		title: string;
+		intro: Snippet;
+		children: Snippet;
+		keys?: Key[];
+		hint?: string;
+		/// How the Q look arranges the page: a list column, a list running to
+		/// the right edge, or the full-width guide grid under a corner picture.
+		/// The classic look ignores it.
+		layout?: 'list' | 'wide' | 'guide';
+	} = $props();
 </script>
 
-<div class="rx-backdrop" class:has-hole={pipVideo}></div>
-<TopBar {title} />
-<section class="rx-intro" aria-live="polite">{@render intro()}</section>
-<MiniTV />
-<div class="rx-panel">{@render children()}</div>
-<Keys {keys} {hint} />
+<div class="rx-page rx-layout-{layout}">
+	<div class="rx-backdrop" class:has-hole={pipVideo}></div>
+	<div class="rx-rails" aria-hidden="true"></div>
+	<TopBar {title} />
+	<section class="rx-intro" aria-live="polite">{@render intro()}</section>
+	<MiniTV />
+	<div class="rx-panel">{@render children()}</div>
+	<Keys {keys} {hint} />
+</div>

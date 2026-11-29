@@ -15,6 +15,7 @@
     "build": "npm run build:operations && npm run build:tv"
   },
   "devDependencies": {
+    "@fontsource/source-sans-3": "^5.3.1",
     "@sveltejs/vite-plugin-svelte": "^7.2.0",
     "svelte": "^5.56.8",
     "svelte-check": "^4.7.3",

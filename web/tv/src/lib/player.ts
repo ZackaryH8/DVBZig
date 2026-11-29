@@ -60,6 +60,20 @@ export interface HostPlayerCapabilities {
 	pip: boolean;
 	audioTracks: boolean;
 	subtitles: boolean;
+	/**
+	 * Optional: what the host's remote really has. A remote without GUIDE,
+	 * HOME, colour or INFO keys says how to reach them instead, for example
+	 * `{ guide: 'Hold OK', home: 'Hold BACK', colourKeys: false, infoKey: false }`.
+	 * Absent means a full receiver remote or a keyboard.
+	 */
+	remote?: HostRemote;
+}
+
+export interface HostRemote {
+	guide?: string;
+	home?: string;
+	colourKeys?: boolean;
+	infoKey?: boolean;
 }
 
 export type PlayerAvailability = 'available' | 'unavailable' | 'incompatible';
@@ -72,6 +86,8 @@ export interface DvbzigTVHostBridge {
 	setVideoRect?(rect: VideoRect): Promise<void> | void;
 	/** Optional: present when `capabilities.subtitles` is true. */
 	setSubtitles?(enabled: boolean): Promise<void> | void;
+	/** Optional: an app host's own screen for choosing the DVBZig server. */
+	openHostSettings?(): Promise<void> | void;
 	subscribe(listener: (event: PlaybackEvent) => void): (() => void) | void;
 }
 

@@ -12,8 +12,8 @@
 		rx.reminders.map((reminder) => {
 			const channel = channelById(reminder.channelId);
 			return {
-				label: `${dayName(reminder.start, rx.now)} ${clock(reminder.start)}   ${reminder.title}`,
-				side: channel?.name ?? '',
+				label: reminder.title,
+				cells: [`${dayName(reminder.start, rx.now)} ${clock(reminder.start)}`, channel?.name ?? '', ''],
 				run: () => openReminder(reminder.programmeId),
 			};
 		}),
@@ -22,7 +22,7 @@
 	const favouriteOptions = $derived<Option[]>(
 		rx.channels.map((channel) => ({
 			label: `${channel.logical_channel_number ?? '—'}   ${channel.name}${isRadio(channel) ? ' (radio)' : ''}`,
-			side: isFavourite(channel) ? '★ Favourite' : '',
+			cells: [isFavourite(channel) ? '★ FAVOURITE' : '', ''],
 			dim: !isFavourite(channel),
 			run: () => toggleFavourite(channel),
 		})),
@@ -93,11 +93,12 @@
 </script>
 
 <Page
+	layout="wide"
 	title="Planner"
 	keys={planner.tab === 'reminders'
 		? [{ colour: 'red', label: 'Delete Reminder', run: () => handle({ type: 'red' }) }]
 		: [{ colour: 'green', label: 'Favourite On/Off', run: () => handle({ type: 'green' }) }]}
-	hint="◀ ▶ switch list · SELECT · BACK to Home"
+	hint="Press SELECT to view"
 >
 	{#snippet intro()}
 		{#if planner.tab === 'reminders'}
@@ -121,7 +122,7 @@
 		<button class="rx-tab" class:active={planner.tab === 'favourites'} onclick={() => { planner.tab = 'favourites'; index = 0; }}>Favourite channels ({rx.favourites.length})</button>
 	</nav>
 	{#if options.length}
-		<OptionList {options} bind:index visible={8} />
+		<OptionList {options} bind:index visible={8} columns={planner.tab === 'reminders' ? ['21%', '20%', '16%'] : ['21%', '16%']} />
 	{:else}
 		<p class="rx-empty">No reminders yet.</p>
 	{/if}

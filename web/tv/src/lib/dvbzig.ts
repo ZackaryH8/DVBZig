@@ -29,6 +29,8 @@ export interface Channel {
 	is_stale?: boolean;
 	broadcast_visible?: boolean;
 	is_hidden?: boolean;
+	/** Where this channel's logo is served, or null when it has none. */
+	logo_url?: string | null;
 }
 
 export interface LineupEntry {

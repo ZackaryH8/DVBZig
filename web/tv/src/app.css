@@ -6,9 +6,17 @@
  * The look is the classic British satellite-box guide: deep blue glass, white
  * type, a yellow highlight, a mini TV top right and coloured remote keys.
  */
+/* Your own receiver font. Put licensed files in web/tv/public/fonts/local/
+   (git-ignored, never published). Without them the browser skips this face
+   and falls through to the bundled open-licence font. */
+@font-face { font-family: 'DVBZig Local'; src: url('/tv/fonts/local/regular.woff2') format('woff2'), url('/tv/fonts/local/regular.ttf') format('truetype'), url('/tv/fonts/local/regular.otf') format('opentype'); font-weight: 400; font-display: swap; }
+/* The heavier weight (500–700) comes from bold.*; without it the browser
+   emboldens the regular file. */
+@font-face { font-family: 'DVBZig Local'; src: url('/tv/fonts/local/bold.woff2') format('woff2'), url('/tv/fonts/local/bold.ttf') format('truetype'), url('/tv/fonts/local/bold.otf') format('opentype'); font-weight: 500 700; font-display: swap; }
+
 :root {
 	color-scheme: dark;
-	font-family: Roboto, 'Segoe UI', 'Helvetica Neue', Arial, ui-sans-serif, system-ui, sans-serif;
+	font-family: 'DVBZig Local', 'Source Sans 3', 'Segoe UI', Arial, ui-sans-serif, system-ui, sans-serif;
 	background: #000;
 	color: #fff;
 
@@ -17,18 +25,30 @@
 	--rx-blue-2: #0e59ae;
 	--rx-blue-3: #1265bf;
 	--rx-line: #74b7ef;
-	--rx-soft: #a8ceff;
+	--rx-soft: #8cc6ff;
 	--rx-muted: #8fb6e0;
-	--rx-yellow: #ffd83a;
+	--rx-yellow: #f8c800;
 	--rx-yellow-2: #e7a500;
-	--rx-ink: #1c1500;
-	--rx-cell: linear-gradient(180deg, #2368ae, #1a559b);
-	--rx-cell-dim: #12467f;
-	--rx-chosen: linear-gradient(180deg, #ffdc3e, #e9a800);
+	--rx-ink: #0a1f4d;
+	--rx-cell: linear-gradient(180deg, #2459a6, #1c4d96);
+	--rx-cell-dim: #153d80;
+	--rx-chosen: linear-gradient(180deg, #ffd21a, #f2bb00);
 	--rx-tab: linear-gradient(180deg, #246db8, #104b98);
 	--rx-panel: #093a7c;
-	--rx-margin: 4.8cqw;
-	--rx-right: 2cqw;
+	--rx-margin: 2.6cqw;
+	--rx-right: 1.6cqw;
+	--rx-title: #6cb6ff;
+	/* One list row: cell height plus the gap below it. */
+	--rx-pitch: 5.25cqh;
+	--rx-gap-y: 0.4cqh;
+	--rx-gap-x: 0.45cqw;
+	/* The mini TV, top right. The backdrop's hole uses the same box. */
+	--rx-tv-x: 73.2cqw;
+	--rx-tv-y: 8.6cqh;
+	--rx-tv-w: 25.2cqw;
+	--rx-tv-h: 25.2cqh;
+	/* Measured from a Sky+HD-era guide on a real TV (proportions of 720p). */
+	--rx-text: 3.15cqh;
 }
 
 * { box-sizing: border-box; }
@@ -47,6 +67,9 @@ button { -webkit-tap-highlight-color: transparent; cursor: pointer; }
 /* Remote navigation draws its own yellow highlight; only real keyboard focus
    inside forms gets the browser ring. */
 button:focus { outline: none; }
+/* Android's WebView focuses #app itself on D-pad input and Chromium rings
+   it: a thin grey frame round the whole picture. */
+:focus:not(input) { outline: none; }
 input:focus-visible { outline: 0.4cqh solid var(--rx-yellow); outline-offset: 0.2cqh; }
 
 /* ---- the stage ------------------------------------------------------- */
@@ -71,13 +94,13 @@ input:focus-visible { outline: 0.4cqh solid var(--rx-yellow); outline-offset: 0.
 	-webkit-user-select: none;
 }
 
-/* The blue glass behind every menu page. */
+/* The deep blue glass behind every menu page. */
 .rx-backdrop {
 	position: absolute;
 	inset: 0;
 	background:
-		radial-gradient(ellipse at 68% -32%, #4b9de6 0%, transparent 44%),
-		linear-gradient(180deg, #0a4c9d 0%, var(--rx-blue-3) 24%, var(--rx-blue-2) 76%, var(--rx-blue-1) 100%);
+		radial-gradient(ellipse 70% 45% at 18% 0%, #2a63b866 0%, transparent 70%),
+		linear-gradient(180deg, #14469a 0%, #103d8a 45%, #0c3276 100%);
 }
 
 /* Cut the mini TV out of the backdrop so native video behind the page shows
@@ -85,58 +108,57 @@ input:focus-visible { outline: 0.4cqh solid var(--rx-yellow); outline-offset: 0.
 .rx-backdrop.has-hole {
 	-webkit-mask-image: linear-gradient(#000, #000), linear-gradient(#000, #000);
 	mask-image: linear-gradient(#000, #000), linear-gradient(#000, #000);
-	-webkit-mask-size: 100% 100%, 22cqw 22cqh;
-	mask-size: 100% 100%, 22cqw 22cqh;
-	-webkit-mask-position: 0 0, 76cqw 9.6cqh;
-	mask-position: 0 0, 76cqw 9.6cqh;
+	-webkit-mask-size: 100% 100%, var(--rx-tv-w) var(--rx-tv-h);
+	mask-size: 100% 100%, var(--rx-tv-w) var(--rx-tv-h);
+	-webkit-mask-position: 0 0, var(--rx-tv-x) var(--rx-tv-y);
+	mask-position: 0 0, var(--rx-tv-x) var(--rx-tv-y);
 	-webkit-mask-repeat: no-repeat;
 	mask-repeat: no-repeat;
 	-webkit-mask-composite: xor;
 	mask-composite: exclude;
 }
 
-/* ---- top bar --------------------------------------------------------- */
+/* ---- top line: page title, wordmark, clock — straight on the glass ---- */
 
 .rx-top {
 	position: absolute;
-	inset: 0 0 auto;
+	left: var(--rx-margin);
+	right: var(--rx-right);
+	top: 2.2cqh;
 	display: flex;
 	align-items: center;
-	height: 8cqh;
-	padding: 0 var(--rx-right) 0 var(--rx-margin);
-	border-bottom: 1px solid #76b7ef77;
-	background: linear-gradient(180deg, #155faa, #0a4794);
+	height: 5.4cqh;
 }
-.rx-top-title { font-size: 2.65cqh; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
+.rx-top-title { font-size: 3.6cqh; font-weight: 400; }
 .rx-mark {
 	position: absolute;
 	left: 50%;
 	transform: translateX(-50%);
-	font-size: 3.6cqh;
-	font-weight: 800;
-	font-style: italic;
-	letter-spacing: -0.04em;
-	text-shadow: 0 1px 1px #002c60;
+	font-size: 4.4cqh;
+	font-weight: 700;
+	letter-spacing: -0.03em;
+	color: #eaf4ff;
+	text-shadow: 0 0 1.2cqh #5fb2ff88;
 }
-.rx-mark span { color: var(--rx-yellow); font-style: normal; font-weight: 700; font-size: 2.2cqh; margin-left: 0.3cqw; vertical-align: 0.9cqh; letter-spacing: 0.04em; }
-.rx-clock { margin-left: auto; font-size: 2.4cqh; color: #eaf3ff; }
+.rx-mark span { color: var(--rx-soft); font-weight: 600; font-size: 2cqh; margin-left: 0.3cqw; vertical-align: 1.4cqh; letter-spacing: 0.04em; }
+.rx-clock { margin-left: auto; font-size: 3cqh; color: #fff; }
 
 /* ---- the intro strip and mini TV -------------------------------------- */
 
 .rx-intro {
 	position: absolute;
 	left: var(--rx-margin);
-	top: 9.6cqh;
-	width: calc(76cqw - var(--rx-margin) - 3cqw);
-	height: 27cqh;
+	top: 9.4cqh;
+	width: calc(var(--rx-tv-x) - var(--rx-margin) - 1.6cqw);
+	height: 26.4cqh;
 	overflow: hidden;
 }
-.rx-intro h2 { margin: 0 0 0.8cqh; font-size: 3.1cqh; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rx-intro p { margin: 0; font-size: 2.6cqh; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 5; line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+.rx-intro h2 { margin: 0 0 0.5cqh; font-size: var(--rx-text); font-weight: 400; color: var(--rx-title); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rx-intro p { margin: 0; font-size: var(--rx-text); font-weight: 400; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .rx-intro b { font-weight: 700; margin-right: 0.6cqw; }
-.rx-intro .rx-flags { margin-top: 1cqh; }
+.rx-intro .rx-flags { margin-top: 1cqh; color: var(--rx-title); }
 
-.rx-minitv { position: absolute; left: 76cqw; top: 9.6cqh; width: 22cqw; }
+.rx-minitv { position: absolute; left: var(--rx-tv-x); top: var(--rx-tv-y); width: var(--rx-tv-w); }
 
 /* ---- the panel: tabs, rows ------------------------------------------- */
 
@@ -144,55 +166,62 @@ input:focus-visible { outline: 0.4cqh solid var(--rx-yellow); outline-offset: 0.
 	position: absolute;
 	left: var(--rx-margin);
 	right: var(--rx-right);
-	top: 37.5cqh;
-	/* Tabs, the time row and eight 5.2cqh rows, exactly. */
-	height: calc(52.6cqh + 1px);
-	border-top: 1px solid var(--rx-line);
-	box-shadow: 0 1.5cqh 3cqh #00285d55;
-	background: var(--rx-panel);
+	top: 36.4cqh;
+	height: calc(4.8cqh + 4.6cqh + var(--rx-pitch) * 8);
 	overflow: hidden;
 }
 
-.rx-tabs { display: flex; height: 6.2cqh; overflow: hidden; }
+/* The tab strip: dark navy, thin dividers, the open tab lifted. */
+.rx-tabs { display: flex; height: 4.8cqh; overflow: hidden; background: #0a2a66; border: 1px solid #2d5fa8; }
 .rx-tab {
 	flex: 1 1 auto;
 	min-width: 0;
 	padding: 0 0.9cqw;
 	border: 0;
-	border-left: 1px solid #3d7cc4;
+	border-left: 1px solid #2d5fa8;
 	border-radius: 0;
-	background: var(--rx-tab);
-	font-size: 2.6cqh;
+	background: linear-gradient(180deg, #12377a, #0b2b66);
+	font-size: 3cqh;
 	white-space: nowrap;
 }
 .rx-tab:first-child { border-left: 0; }
-.rx-tab.active { background: linear-gradient(180deg, #3a86d3, #1d62ad); font-weight: 700; box-shadow: inset 0 -0.45cqh var(--rx-yellow); }
-.rx-tab.chosen { background: var(--rx-chosen); color: var(--rx-ink); font-weight: 700; box-shadow: inset 0 0.35cqh #fff5a5aa; border-left-color: transparent; }
+.rx-tab.active { background: linear-gradient(180deg, #3d82d4, #1d57a6); font-weight: 700; }
+.rx-tab.chosen { background: var(--rx-chosen); color: var(--rx-ink); font-weight: 700; border-left-color: transparent; }
 
+/* A list row is a run of separate cells with a hairline gap between them. */
 .rx-rows { position: relative; }
 .rx-row {
 	display: flex;
-	align-items: center;
-	gap: 1.2cqw;
+	align-items: stretch;
+	gap: var(--rx-gap-x);
 	width: 100%;
-	height: 5.2cqh;
-	padding: 0 1.2cqw;
+	height: var(--rx-pitch);
+	padding: 0 0 var(--rx-gap-y);
 	border: 0;
-	border-bottom: 1px solid #0a3a7d;
 	border-radius: 0;
-	background: var(--rx-cell);
-	font-size: 2.5cqh;
+	background: none;
+	font-size: var(--rx-text);
 	text-align: left;
 	white-space: nowrap;
 	overflow: hidden;
 }
-.rx-row > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.rx-row.dim { background: var(--rx-cell-dim); color: var(--rx-muted); }
-.rx-row.chosen { background: var(--rx-chosen); color: var(--rx-ink); font-weight: 700; }
+.rx-row > * {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+	padding: 0 0.9cqw;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	background: var(--rx-cell);
+	border-top: 1px solid #3c74c0;
+	border-radius: 0;
+}
+.rx-row.dim > * { background: var(--rx-cell-dim); color: var(--rx-muted); }
+.rx-row.chosen > * { background: var(--rx-chosen); color: var(--rx-ink); font-weight: 700; border-top-color: #ffe98a; }
 .rx-row .num { flex: 0 0 5cqw; font-variant-numeric: tabular-nums; }
-.rx-row .grow { flex: 1 1 auto; }
-.rx-row .side { flex: 0 0 auto; color: var(--rx-soft); font-weight: 400; }
-.rx-row.chosen .side { color: #4b3a00; }
+.rx-row .grow { flex: 1 1 auto; display: block; line-height: calc(var(--rx-pitch) - var(--rx-gap-y) - 1px); }
+.rx-row .side { flex: 0 0 auto; min-width: 5cqw; justify-content: center; color: var(--rx-soft); font-weight: 400; }
+.rx-row.chosen .side { color: var(--rx-ink); }
 
 .rx-empty { margin: 3cqh 1.5cqw; font-size: 2.6cqh; color: #cfe4ff; }
 
@@ -211,6 +240,24 @@ input:focus-visible { outline: 0.4cqh solid var(--rx-yellow); outline-offset: 0.
 	opacity: 0.9;
 }
 .rx-star { color: var(--rx-yellow); }
+/* A booked reminder: a small red disc with a white R in front of the title,
+   as the receiver marks a booked programme. */
+.rx-badge {
+	display: inline-grid;
+	place-items: center;
+	width: 2.6cqh;
+	height: 2.6cqh;
+	margin-right: 0.5cqw;
+	border-radius: 50%;
+	background: radial-gradient(circle at 40% 35%, #ff6a5a, #d0201a 70%);
+	box-shadow: 0 0 0 0.25cqh #fff;
+	color: #fff;
+	font-size: 1.8cqh;
+	font-style: normal;
+	font-weight: 700;
+	line-height: 1;
+	vertical-align: 0.25cqh;
+}
 
 /* ---- coloured keys --------------------------------------------------- */
 
@@ -219,3 +266,7 @@ input:focus-visible { outline: 0.4cqh solid var(--rx-yellow); outline-offset: 0.
 .rx-dot.green { background: #57b947; }
 .rx-dot.yellow { background: #f2c31d; }
 .rx-dot.blue { background: #3f6fe0; }
+
+/* Page.svelte wraps its parts so a theme can lay out each kind of page
+   differently; it adds no box of its own. */
+.rx-page { display: contents; }

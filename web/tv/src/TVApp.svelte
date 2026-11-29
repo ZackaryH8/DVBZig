@@ -112,7 +112,7 @@
 <svelte:window onkeydown={keydown} />
 
 <div class="rx-viewport">
-	<div class="rx-stage">
+	<div class="rx-stage" data-theme={rx.prefs.theme}>
 		{#if rx.booting}
 			<div class="rx-backdrop"></div>
 			<div class="splash"><span class="rx-mark">DVBZig<span>TV</span></span><p>Connecting…</p></div>
