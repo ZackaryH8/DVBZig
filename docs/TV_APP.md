@@ -1,7 +1,29 @@
 # DVBZig TV
 
 DVBZig TV is the living-room client. It is a web application served by DVBZig
-at `/tv/`. A small native "host" app wraps it and plays the video.
+at `/tv/`. A small native "host" app can wrap it and play the video; without
+one, an ordinary desktop browser plays live TV itself. The server always
+sends the untouched transport stream: it never transcodes or remuxes.
+
+- **SD channels** (MPEG-2 video, MPEG-1 Layer II sound) and radio are decoded
+  by DVBZig's own WebAssembly decoder, on `http://` or `https://`.
+- **HD channels** (H.264 video, HE-AAC/AAC sound in LATM or ADTS) are framed
+  by the same WebAssembly code and decoded by the browser's own hardware
+  decoders (WebCodecs), which browsers only offer to secure pages. Open the
+  TV app at `https://<server>:6443/tv/` (see INSTALL.md, "HD channels in a
+  browser"); on plain `http://` an HD channel offers to switch.
+- Pictures are deinterlaced field by field (50 per second) in WebGL, and
+  kept in step with the sound.
+- **DVB subtitles** are decoded by the WebAssembly code and drawn over the
+  picture where the broadcaster placed them, SD or HD (Settings, or C).
+- **Audio description** (Settings, or A) mixes the described track over the
+  main sound at its own timing, lowering the main sound by the
+  broadcaster's fade level while the describer speaks, as a set-top box
+  does. A track sent as a complete mix is played instead of the main sound.
+- **Dolby (AC-3/E-AC-3)** sound is framed by the WebAssembly code and played
+  where the browser has a Dolby decoder (Edge, Safari); Chrome and Firefox
+  don't, so a channel whose only sound is Dolby plays without sound there.
+  Freeview channels carry MP2 or AAC main sound.
 
 The look follows the classic British satellite-box guide:
 - deep blue glass with white type;
@@ -41,7 +63,8 @@ to it.
 | digits | 0–9 | tune by channel number | jump to that channel |
 | guide, info, home | G, I, H | | |
 | red, green, yellow, blue | R, E, Y, B | green: favourite | red: watch or reminder · green: favourite · yellow / blue: ±24 hours |
-| subtitles | C | toggle subtitles (only when the host supports them) | |
+| subtitles | C | toggle subtitles (only when the player supports them) | |
+| audio-description | A | toggle audio description (only when the player supports it) | |
 
 Host apps send these commands directly with
 `window.__dvbzigTVRemote({ type: 'guide' })` or
@@ -66,8 +89,10 @@ The bridge (protocol version 1) is described in
   shows through.
 - `setSubtitles(enabled)` is optional. Report `capabilities.subtitles: true`
   if it is implemented.
-- Without a host, the page still works in an ordinary browser for the guide,
-  search and planner. Live TV explains that it needs the app.
+- `setAudioDescription(enabled)` is optional. Report
+  `capabilities.audioTracks: true` if it is implemented.
+- Without a host, an ordinary browser plays live TV itself (see the top of
+  this page).
 
 ## Android TV host
 
@@ -110,7 +135,8 @@ There is no Android host in the repository yet. The intended shape:
 
 - `cd web && npm run dev:tv` serves the UI on port 5174 and proxies the API
   to `VITE_API_TARGET` (default `http://127.0.0.1:6565`).
-- `npm run build:tv` writes `web/dist/tv`, which DVBZig serves at `/tv/`.
+- `npm run build:tv` writes `web/dist/tv`, which DVBZig serves at `/tv/`. It
+  needs `zig build wasm` to have been run first (see DEVELOPMENT.md).
 - To try the host-only screens in a desktop browser, define a fake
   `window.dvbzigTV` before the page loads, for example with a browser
   extension or Playwright's `addInitScript`. Its `setVideoRect` can move an

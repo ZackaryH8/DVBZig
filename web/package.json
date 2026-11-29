@@ -11,12 +11,13 @@
     "check:tv": "svelte-check --tsconfig ./tv/tsconfig.json",
     "check": "npm run check:operations && npm run check:tv",
     "build:operations": "vite build",
-    "build:tv": "vite build --config ./tv/vite.config.ts",
+    "build:tv": "node ./tv/require-decoder.mjs && vite build --config ./tv/vite.config.ts",
     "build": "npm run build:operations && npm run build:tv"
   },
   "devDependencies": {
     "@fontsource/source-sans-3": "^5.3.1",
     "@sveltejs/vite-plugin-svelte": "^7.2.0",
+    "@types/node": "^26.6.11",
     "svelte": "^5.56.8",
     "svelte-check": "^4.7.3",
     "tslib": "^2.8.1",

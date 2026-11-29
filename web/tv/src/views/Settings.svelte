@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Page from '../components/Page.svelte';
 	import type { RemoteCommand } from '../lib/remote';
-	import { hostSubtitles, nativeVideo, pipVideo, player, rx, setPreference, showAlert, signOut, themes } from '../lib/receiver.svelte';
+	import { browserVideo, hostAudioDescription, hostSubtitles, nativeVideo, pipVideo, player, rx, setPreference, showAlert, signOut, themes } from '../lib/receiver.svelte';
 
 	interface Setting {
 		label: string;
@@ -50,11 +50,22 @@
 			disabled: !hostSubtitles,
 		},
 		{
+			label: 'Audio description',
+			blurb: hostAudioDescription
+				? 'Hear a spoken description of what is on screen, when a programme has it (marked AD in the guide). The A key also switches it.'
+				: 'This player cannot play audio description.',
+			value: hostAudioDescription ? (rx.prefs.audioDescription ? 'On' : 'Off') : 'Not available',
+			step: hostAudioDescription ? () => setPreference('audioDescription', !rx.prefs.audioDescription) : undefined,
+			disabled: !hostAudioDescription,
+		},
+		{
 			label: 'Player',
 			blurb: nativeVideo
 				? `Pictures come from the ${player.capabilities?.platform ?? 'native'} player.${pipVideo ? ' It can show live TV in the corner of the guide.' : ''}`
-				: 'No player app is attached, so this screen can browse but not play. Open DVBZig TV on an Android TV box or the Linux desktop app to watch.',
-			value: nativeVideo ? (player.capabilities?.platform ?? 'Native') : 'Browser only',
+				: browserVideo
+					? 'Live TV is decoded in this browser by the DVBZig WebAssembly player, and shows in the corner of the guide.'
+					: 'This browser cannot play broadcast television. Open DVBZig TV in a supported browser, or on an Android TV box or the Linux desktop app to watch.',
+			value: nativeVideo ? (player.capabilities?.platform ?? 'Native') : browserVideo ? 'Browser' : 'Unsupported',
 			disabled: true,
 		},
 		{

@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import AlertBox from './components/AlertBox.svelte';
 	import TopBar from './components/TopBar.svelte';
+	import BrowserVideo from './lib/BrowserVideo.svelte';
 	import { digitEntry } from './lib/digits.svelte';
 	import { commandFromKeyboard, isRemoteCommand, type RemoteCommand } from './lib/remote';
 	import {
@@ -94,6 +95,7 @@
 		restoreLocalState();
 		void establishSession();
 		const unsubscribe = player.subscribe((event) => {
+			if (event.request && rx.current && event.request.channelId !== rx.current.id) return;
 			rx.playback = event.state;
 			rx.playbackError = event.error?.message ?? '';
 		});
@@ -113,6 +115,7 @@
 
 <div class="rx-viewport">
 	<div class="rx-stage" data-theme={rx.prefs.theme}>
+		<BrowserVideo />
 		{#if rx.booting}
 			<div class="rx-backdrop"></div>
 			<div class="splash"><span class="rx-mark">DVBZig<span>TV</span></span><p>Connecting…</p></div>

@@ -42,6 +42,11 @@ services:
       - "${DVBZIG_DVB_GID:-44}"
     environment:
       DVBZIG_HTTP_PORT: "${DVBZIG_PORT:-6565}"
+      # HTTPS for the TV app's HD channels, with a certificate DVBZig makes
+      # and keeps in the data folder. 0 turns it off.
+      DVBZIG_HTTPS_PORT: "${DVBZIG_HTTPS_PORT:-6443}"
+      DVBZIG_TLS_CERT: "${DVBZIG_TLS_CERT:-}"
+      DVBZIG_TLS_KEY: "${DVBZIG_TLS_KEY:-}"
       DVBZIG_BIND_ADDRESS: "${DVBZIG_BIND_ADDRESS:-}"
       # Empty means "use the built-in default": every private and loopback
       # range, which covers a Plex container on a Docker bridge and 10.x LANs.

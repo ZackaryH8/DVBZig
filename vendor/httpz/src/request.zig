@@ -757,6 +757,23 @@ pub const State = struct {
         len = len + n;
         self.len = len;
 
+        // DVBZig: its built-in HTTPS front end connects over loopback and
+        // starts each connection with a PROXY protocol v1 line carrying the
+        // real client address. Accepted only as the first bytes of a
+        // loopback connection, so a remote client cannot claim an address.
+        if (self.method == null and conn.request_count <= 1 and isLoopback(conn.address) and len >= 6 and std.mem.startsWith(u8, buf[0..len], "PROXY ")) {
+            const end = std.mem.indexOf(u8, buf[0..len], "\r\n") orelse {
+                if (len >= 108) return error.InvalidProxyHeader;
+                return false;
+            };
+            if (parseProxyLine(buf[0..end])) |address| conn.address = address;
+            const rest = len - (end + 2);
+            std.mem.copyForwards(u8, buf[0..rest], buf[end + 2 .. len]);
+            len = rest;
+            self.len = len;
+            if (len == 0) return false;
+        }
+
         // When https://github.com/ziglang/zig/issues/8220 lands, we can probably
         // DRY this up.
         if (self.method == null) {
@@ -801,6 +818,27 @@ pub const State = struct {
         }
 
         return false;
+    }
+
+    fn isLoopback(address: Address) bool {
+        return switch (address) {
+            .ip4 => |a| a.bytes[0] == 127,
+            .ip6 => |a| std.mem.eql(u8, &a.bytes, &([_]u8{0} ** 15 ++ [_]u8{1})) or
+                (std.mem.eql(u8, a.bytes[0..12], &([_]u8{0} ** 10 ++ [_]u8{ 0xff, 0xff })) and a.bytes[12] == 127),
+        };
+    }
+
+    /// "PROXY TCP4 <client> <server> <client port> <server port>" (or TCP6).
+    fn parseProxyLine(line: []const u8) ?Address {
+        var parts = std.mem.tokenizeScalar(u8, line, ' ');
+        _ = parts.next(); // PROXY
+        const family = parts.next() orelse return null;
+        const client = parts.next() orelse return null;
+        _ = parts.next() orelse return null;
+        const port = std.fmt.parseInt(u16, parts.next() orelse return null, 10) catch return null;
+        if (std.mem.eql(u8, family, "TCP4")) return Address.parseIp4(client, port) catch null;
+        if (std.mem.eql(u8, family, "TCP6")) return Address.parseIp6(client, port) catch null;
+        return null;
     }
 
     fn parseMethod(self: *State, buf: []u8) !bool {

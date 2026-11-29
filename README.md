@@ -22,7 +22,9 @@ Jellyfin, Emby and other IPTV apps can use its M3U playlist and XMLTV guide.
   signal, hiding and renaming channels, logos, regional variants, playlists,
   users. Works on a
   phone, in light or dark mode.
-- **A living-room TV interface** at `/tv/` for a remote control.
+- **A living-room TV interface** at `/tv/` for a remote control, which plays
+  live TV (SD and HD, with subtitles and audio description) in an ordinary
+  desktop browser.
 
 ![The programme guide in the DVBZig web console](docs/screenshots/guide.png)
 
@@ -54,6 +56,23 @@ Prefer a single compose file to paste into Portainer, Dockge or similar? Use
 
 **The full guide, including installing without Docker, connecting Plex and
 troubleshooting, is in [docs/INSTALL.md](docs/INSTALL.md).**
+
+## Watching in a browser
+
+Open `https://<server-address>:6443/tv/`. DVBZig serves HTTPS with a
+certificate it makes itself, because browsers only let secure pages use their
+HD video decoder.
+
+**The first time, your browser warns that the connection isn't private.
+That's expected: approve it once** (Chrome/Edge: **Advanced → Proceed to
+…**; Firefox: **Advanced → Accept the risk and continue**; Safari: **Show
+details → visit this website**). Each browser asks once. To get rid of the
+warning for good, install DVBZig's certificate authority from
+`http://<server-address>:6565/tls/dvbzig-ca.crt` on each device; see
+[docs/INSTALL.md](docs/INSTALL.md#hd-channels-in-a-browser).
+
+The plain `http://…:6565/tv/` address also works for SD channels; an HD
+channel there offers to switch to the secure address.
 
 ## Configuration
 
@@ -89,6 +108,7 @@ in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | Port | Use |
 |---|---|
 | `6565/tcp` (change with `DVBZIG_PORT`) | Web console, API, HDHomeRun HTTP, playlists, guide, streams |
+| `6443/tcp` (change with `DVBZIG_HTTPS_PORT`, `0` turns it off) | HTTPS, for the TV app's HD channels in a browser |
 | `65001/udp` (fixed by the HDHomeRun protocol) | Plex's automatic discovery |
 | `1900/udp` (SSDP, shared with other UPnP software) | Optional: lists DVBZig in network browsers such as Windows' Network folder |
 

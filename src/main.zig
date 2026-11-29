@@ -3,6 +3,7 @@ const config = @import("config.zig");
 const dvb = @import("dvb.zig");
 const http = @import("http.zig");
 const logging = @import("log.zig");
+const tls = @import("tls.zig");
 
 const log = std.log.scoped(.main);
 
@@ -41,6 +42,7 @@ pub fn main(init: std.process.Init) !void {
     // Only now is the application at the address its background workers will
     // hold a pointer to.
     app.startScheduledWork();
+    tls.start(allocator, init.io, &settings);
     try http.serve(&app);
     log.info("HTTP server stopped; releasing tuners and closing the database", .{});
     const shutdown_started = std.Io.Clock.awake.now(init.io).toMilliseconds();
@@ -88,6 +90,7 @@ test {
     _ = @import("dvb.zig");
     _ = @import("hdhomerun.zig");
     _ = @import("http.zig");
+    _ = @import("tls.zig");
     _ = @import("lineup.zig");
     _ = @import("logos.zig");
     _ = @import("log.zig");

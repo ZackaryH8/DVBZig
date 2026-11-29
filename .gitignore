@@ -27,3 +27,6 @@ web/tv/public/fonts/local/*
 !web/tv/public/fonts/local/README.md
 
 __pycache__/
+
+# Built by `zig build wasm`
+web/tv/public/dvbzig-decoder.wasm

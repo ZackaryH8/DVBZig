@@ -2,7 +2,7 @@
 	/// The live picture in the corner of every menu page. With a host that can
 	/// position its video, this box becomes the video's target rectangle and
 	/// the backdrop has a hole cut at exactly this spot (see app.css).
-	import { pipVideo, nativeVideo, rx } from '../lib/receiver.svelte';
+	import { isRadio, pipVideo, rx, videoSupported } from '../lib/receiver.svelte';
 
 	let screen: HTMLDivElement | undefined = $state();
 
@@ -14,9 +14,13 @@
 		};
 	});
 
-	const showingVideo = $derived(pipVideo && (rx.playback === 'playing' || rx.playback === 'buffering' || rx.playback === 'paused'));
+	const showingVideo = $derived(
+		pipVideo &&
+			Boolean(rx.current && !isRadio(rx.current)) &&
+			(rx.playback === 'playing' || rx.playback === 'buffering' || rx.playback === 'paused'),
+	);
 	const note = $derived(
-		!nativeVideo
+		!videoSupported
 			? 'Live TV plays in the DVBZig TV app'
 			: !pipVideo
 				? 'Press BACK for live TV'

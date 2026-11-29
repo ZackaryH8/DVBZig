@@ -186,7 +186,36 @@ the guide `http://<server-address>:6565/xmltv.xml`. Settings → Plex & apps
 lists these addresses with copy buttons.
 
 **Living-room TV:** DVBZig also serves a remote-control style TV interface at
-`/tv/`. See [TV_APP.md](TV_APP.md).
+`/tv/`, which plays live TV in any modern desktop browser. See
+[TV_APP.md](TV_APP.md).
+
+### HD channels in a browser
+
+Browsers only let secure (HTTPS) pages use their HD video decoder, so DVBZig
+also serves HTTPS, on port 6443, with nothing to set up. Open the TV app at
+`https://<server-address>:6443/tv/`. If you open the plain `http://` address
+instead, an HD channel says so and SELECT takes you there.
+
+The first time, the browser warns that it doesn't recognise the site's
+certificate, because DVBZig made the certificate itself rather than buying
+one. Choose **Advanced → Proceed** (Chrome, Edge), **Advanced → Accept the
+risk and continue** (Firefox) or **Show details → visit this website**
+(Safari). Each browser asks once.
+
+To get rid of the warning altogether, install DVBZig's certificate authority
+on each device: download it from `http://<server-address>:6565/tls/dvbzig-ca.crt`
+and add it as a trusted root (Windows: double-click it, **Install
+Certificate → Local Machine → Trusted Root Certification Authorities**;
+macOS: open it in Keychain Access and set it to **Always Trust**; Android:
+**Settings → Security → Encryption & credentials → Install a certificate →
+CA certificate**). It can only vouch for certificates DVBZig issues itself,
+and its private key never leaves the server.
+
+The certificate names the server's host name (and `<host name>.local`) and
+every address it has, and DVBZig renews it on its own. If you change the
+server's address, it issues a new one at the next start. See
+[`DVBZIG_HTTPS_PORT`](CONFIGURATION.md#dvbzig_https_port) to change the port
+or use a certificate of your own.
 
 ## Changing settings later
 
@@ -274,8 +303,9 @@ Use this if you would rather run DVBZig as a normal systemd service.
 git clone https://github.com/ZackaryH8/DVBZig.git dvbzig
 cd dvbzig
 
-# Build the server and the web console
+# Build the server, the TV app's browser decoder, and the web apps
 zig build -Doptimize=ReleaseSafe
+zig build wasm
 (cd web && npm ci && npm run build)
 
 # Install them

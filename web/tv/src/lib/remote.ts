@@ -7,12 +7,12 @@
 export type RemoteCommand =
 	| { type: 'digit'; value: string }
 	| { type: 'up' | 'down' | 'left' | 'right' | 'select' | 'back' }
-	| { type: 'guide' | 'info' | 'home' | 'channel-up' | 'channel-down' | 'subtitles' }
+	| { type: 'guide' | 'info' | 'home' | 'channel-up' | 'channel-down' | 'subtitles' | 'audio-description' }
 	| { type: 'favourite' | 'red' | 'green' | 'yellow' | 'blue' };
 
 export const COMMAND_TYPES = [
 	'up', 'down', 'left', 'right', 'select', 'back', 'guide', 'info', 'home',
-	'channel-up', 'channel-down', 'subtitles', 'favourite', 'red', 'green', 'yellow', 'blue',
+	'channel-up', 'channel-down', 'subtitles', 'audio-description', 'favourite', 'red', 'green', 'yellow', 'blue',
 ] as const;
 
 export function isRemoteCommand(value: unknown): value is RemoteCommand {
@@ -82,6 +82,8 @@ export function commandFromKeyboard(event: KeyboardEvent): RemoteCommand | null 
 			return { type: 'favourite' };
 		case 'c':
 			return { type: 'subtitles' };
+		case 'a':
+			return { type: 'audio-description' };
 		case 'r':
 			return { type: 'red' };
 		case 'e':

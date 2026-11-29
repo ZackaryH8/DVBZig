@@ -18,6 +18,14 @@ pub const Settings = struct {
     bind_host: []u8,
     bind_address: std.Io.net.IpAddress,
     data_dir: []u8,
+    /// Port of the built-in HTTPS listener, or 0 when it is turned off.
+    /// Browsers give their HD video decoder only to secure pages, so the TV
+    /// app needs HTTPS to play HD channels.
+    https_port: u16,
+    /// An operator-supplied certificate chain and key (PEM). When unset,
+    /// DVBZig makes and renews its own (see tls.zig).
+    tls_cert: ?[]u8,
+    tls_key: ?[]u8,
     /// Where the built web console lives (`index.html`, `app.js`, `app.css`
     /// and `tv/`). A source checkout's `web/dist` is still tried after it.
     web_dir: []u8,
@@ -38,6 +46,8 @@ pub const Settings = struct {
         allocator.free(self.trusted_networks);
         allocator.free(self.bind_host);
         allocator.free(self.data_dir);
+        if (self.tls_cert) |value| allocator.free(value);
+        if (self.tls_key) |value| allocator.free(value);
         allocator.free(self.web_dir);
     }
 };
@@ -58,12 +68,24 @@ pub const max_fast_start_seconds: u32 = 5;
 pub const default_data_dir = "/var/lib/dvbzig";
 pub const default_web_dir = "/usr/share/dvbzig/web";
 pub const default_http_port: u16 = 6565;
+pub const default_https_port: u16 = 6443;
 
 pub fn load(allocator: std.mem.Allocator, environment: *const std.process.Environ.Map) !Settings {
     const http_port = readPort(environment, "DVBZIG_HTTP_PORT", default_http_port) catch |err| {
         log.err("DVBZIG_HTTP_PORT must be a port number between 1 and 65535, not \"{s}\"", .{environment.get("DVBZIG_HTTP_PORT") orelse ""});
         return err;
     };
+    const https_port: u16 = if (nonEmpty(environment.get("DVBZIG_HTTPS_PORT"))) |text|
+        std.fmt.parseInt(u16, text, 10) catch {
+            log.err("DVBZIG_HTTPS_PORT must be a port number between 1 and 65535, or 0 to turn HTTPS off, not \"{s}\"", .{text});
+            return error.InvalidHttpPort;
+        }
+    else
+        default_https_port;
+    if (https_port != 0 and https_port == http_port) {
+        log.err("DVBZIG_HTTPS_PORT and DVBZIG_HTTP_PORT must be different ports (both are {d})", .{http_port});
+        return error.InvalidHttpPort;
+    }
     const bind_text = nonEmpty(environment.get("DVBZIG_BIND_ADDRESS")) orelse "0.0.0.0";
     const bind_address = std.Io.net.IpAddress.parse(bind_text, http_port) catch {
         log.err("DVBZIG_BIND_ADDRESS must be an IP address such as 0.0.0.0, 192.168.1.20 or ::, not \"{s}\"", .{bind_text});
@@ -102,6 +124,15 @@ pub fn load(allocator: std.mem.Allocator, environment: *const std.process.Enviro
     const data_dir = try readEnvOrDefault(allocator, environment, "DVBZIG_DATA_DIR", default_data_dir);
     errdefer allocator.free(data_dir);
     const web_dir = try readEnvOrDefault(allocator, environment, "DVBZIG_WEB_DIR", default_web_dir);
+    errdefer allocator.free(web_dir);
+    const tls_cert = try readEnvOptional(allocator, environment, "DVBZIG_TLS_CERT");
+    errdefer if (tls_cert) |value| allocator.free(value);
+    const tls_key = try readEnvOptional(allocator, environment, "DVBZIG_TLS_KEY");
+    errdefer if (tls_key) |value| allocator.free(value);
+    if ((tls_cert == null) != (tls_key == null)) {
+        log.err("DVBZIG_TLS_CERT and DVBZIG_TLS_KEY must be set together (a certificate needs its key)", .{});
+        return error.InvalidTlsFiles;
+    }
     return .{
         .instance_name = instance_name,
         .trusted_networks = trusted_networks,
@@ -109,6 +140,9 @@ pub fn load(allocator: std.mem.Allocator, environment: *const std.process.Enviro
         .bind_host = bind_host,
         .bind_address = bind_address,
         .data_dir = data_dir,
+        .https_port = https_port,
+        .tls_cert = tls_cert,
+        .tls_key = tls_key,
         .web_dir = web_dir,
         .cookie_secure = cookie_secure,
         .tuner_linger_seconds = tuner_linger_seconds,

@@ -34,6 +34,8 @@ export interface Preferences {
 	bannerSeconds: number;
 	clock24: boolean;
 	subtitles: boolean;
+	/// Mix in the spoken description of what is on screen, when a programme has it.
+	audioDescription: boolean;
 	/// The look: the classic 2014-era box, or the newer Q-style glass.
 	theme: Theme;
 }
@@ -65,18 +67,24 @@ export interface InfoTarget {
 
 export const player = getHostPlayer();
 /// A host app is attached and draws native video behind the page.
-export const nativeVideo = player.availability === 'available' && Boolean(player.capabilities?.videoPlane.present);
-/// The host can also shrink that video into the guide's mini TV.
-export const pipVideo = nativeVideo && Boolean(player.capabilities?.videoPlane.positionable);
+export const nativeVideo = player.backend === 'native' && player.availability === 'available' && Boolean(player.capabilities?.videoPlane.present);
+/// The browser itself decodes live MPEG-TS with the WebAssembly player.
+export const browserVideo = player.backend === 'browser' && player.availability === 'available';
+/// Either a native host or the browser player can play live television.
+export const videoSupported = nativeVideo || browserVideo;
+/// Live TV can also be shown in the guide and menu mini TV.
+export const pipVideo = (nativeVideo && Boolean(player.capabilities?.videoPlane.positionable)) || browserVideo;
 /** How the attached remote reaches GUIDE/HOME, and whether it has colour and INFO keys. */
 export const hostRemote = {
 	colourKeys: true,
 	infoKey: true,
 	...(nativeVideo ? player.capabilities?.remote : undefined),
 };
-export const hostSubtitles = nativeVideo && Boolean(player.capabilities?.subtitles);
+export const hostSubtitles = videoSupported && Boolean(player.capabilities?.subtitles);
+/** The player can mix in audio description. */
+export const hostAudioDescription = videoSupported && Boolean(player.capabilities?.audioTracks) && typeof player.setAudioDescription === 'function';
 
-const defaultPrefs: Preferences = { bannerSeconds: 5, clock24: false, subtitles: false, theme: 'classic' };
+const defaultPrefs: Preferences = { bannerSeconds: 5, clock24: false, subtitles: false, audioDescription: false, theme: 'classic' };
 
 export const rx = $state({
 	user: null as CurrentUser | null,
@@ -148,7 +156,8 @@ export const lastUsername = () => read<string>(KEYS.username, '');
 export function setPreference<K extends keyof Preferences>(key: K, value: Preferences[K]) {
 	rx.prefs[key] = value;
 	write(KEYS.prefs, rx.prefs);
-	if (key === 'subtitles') void player.setSubtitles(Boolean(value)).catch(() => undefined);
+	if (key === 'subtitles' && hostSubtitles) void player.setSubtitles(Boolean(value)).catch(() => undefined);
+	if (key === 'audioDescription' && hostAudioDescription) void player.setAudioDescription?.(Boolean(value))?.catch(() => undefined);
 }
 
 // ---- messages ----------------------------------------------------------
@@ -248,23 +257,28 @@ export function toggleFavourite(channel: Channel | null | undefined) {
 
 // ---- playback ----------------------------------------------------------
 
+let tuneGeneration = 0;
+
 export async function tune(channel: Channel | null, options: { quiet?: boolean } = {}) {
 	if (!channel) return;
+	const generation = ++tuneGeneration;
 	if (rx.current && rx.current.id !== channel.id) rx.previous = rx.current;
 	rx.current = channel;
 	write(KEYS.lastChannel, channel.id);
 	rx.playbackError = '';
-	if (!nativeVideo) {
-		// A plain browser cannot decode broadcast MPEG-TS; the UI says so on
-		// the live screen instead of raising an error on every channel change.
+	if (!videoSupported) {
+		void player.stop().catch(() => undefined);
 		rx.playback = 'idle';
 		return;
 	}
 	rx.playback = 'tuning';
 	try {
+		if (hostAudioDescription) void player.setAudioDescription?.(rx.prefs.audioDescription)?.catch(() => undefined);
 		await player.play({ channelId: channel.id, channelName: channel.name, streamUrl: streamUrl(channel.id) });
+		if (generation !== tuneGeneration) return;
 		if (rx.prefs.subtitles && hostSubtitles) await player.setSubtitles(true);
 	} catch (error) {
+		if (generation !== tuneGeneration) return;
 		rx.playback = 'error';
 		rx.playbackError = error instanceof Error ? error.message : 'This channel could not be played.';
 		if (!options.quiet) say(rx.playbackError);
@@ -538,17 +552,20 @@ export async function signIn(username: string, password: string) {
 }
 
 function forgetSession() {
+	tuneGeneration += 1;
 	rx.user = null;
 	rx.channels = [];
 	rx.current = null;
 	rx.surface = 'live';
 	rx.playback = 'idle';
+	rx.playbackError = '';
 	rx.catalogueLoaded = false;
 	rx.alert = null;
 	guide.clear();
 }
 
 export async function signOut() {
+	tuneGeneration += 1;
 	await player.stop().catch(() => undefined);
 	await viewerApi.logout().catch(() => undefined);
 	forgetSession();
@@ -556,6 +573,7 @@ export async function signOut() {
 
 window.addEventListener(SESSION_ENDED_EVENT, () => {
 	if (!rx.user) return;
+	tuneGeneration += 1;
 	void player.stop().catch(() => undefined);
 	forgetSession();
 	rx.signInError = 'You have been signed out. Please sign in again.';

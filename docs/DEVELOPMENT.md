@@ -80,6 +80,7 @@ logs `DeviceBusy` for tuners the first one holds.
 ## Frontend
 
 ```sh
+zig build wasm    # once, and after changing src/wasm: the TV app's decoder
 cd web
 npm install
 npm run dev       # console on Vite's port, proxying the API to 127.0.0.1:6565
@@ -93,6 +94,47 @@ Vite proxies `/api`, `/healthz` and `/readyz` to DVBZig at
 
 When run from the repository root, DVBZig serves `web/dist` automatically.
 Installed copies use `DVBZIG_WEB_DIR` (default `/usr/share/dvbzig/web`).
+
+## Browser TV decoder
+
+`/tv/` plays live TV in an ordinary browser with no help from the server:
+`src/wasm` is a freestanding Zig decoder (transport stream demuxer, MPEG-2
+video, MPEG-1 Layer II audio) built to WebAssembly by `zig build wasm`, which
+writes `web/tv/public/dvbzig-decoder.wasm` (not committed). For HD services
+the same code only frames the streams (`h264.zig`: access units, SPS, random
+access points; `aac.zig`: LATM/LOAS and ADTS to raw frames plus their
+AudioSpecificConfig) and the page decodes them with WebCodecs. In the page,
+`web/tv/src/lib/wasm-player` runs it in a worker, draws pictures with WebGL
+(deinterlacing field by field) and schedules sound with Web Audio; the sound's
+schedule is the clock the pictures follow, falling back to wall time while
+there is no sound.
+
+`zig build decoder-check` also writes HD services' H.264 (`.h264`) and AAC
+(re-wrapped as ADTS, `.aac`); ffmpeg should decode both bit-identically to
+the original capture.
+
+## Built-in HTTPS
+
+`src/tls.zig` serves HTTPS on `DVBZIG_HTTPS_PORT` with the system OpenSSL,
+loaded at run time, and relays decrypted connections to the HTTP server over
+loopback, first sending a PROXY protocol v1 line with the client's address.
+**`vendor/httpz` is patched for this** (`State.parse` in
+`vendor/httpz/src/request.zig`): it accepts that line only as the first bytes
+of a loopback connection. Keep the patch when updating httpz, or every HTTPS
+viewer will look like `127.0.0.1` to the trusted-network checks.
+
+To check the decoder against a capture without a browser:
+
+```sh
+curl -m 10 -o /tmp/bbc1.ts http://127.0.0.1:6565/auto/v1
+zig build decoder-check -- /tmp/bbc1.ts /tmp/out   # writes /tmp/out.yuv and /tmp/out.f32
+ffmpeg -i /tmp/bbc1.ts -map 0:v:0 -f rawvideo -pix_fmt yuv420p /tmp/ref.yuv
+```
+
+The output is raw yuv420p in display order, so it can be compared frame by
+frame with ffmpeg's (PSNR above about 60 dB means a match; the IDCTs differ in
+rounding only). Damaged broadcast packets are concealed differently by the two
+decoders, so compare stretches without reception errors.
 
 ## Desktop TV host
 

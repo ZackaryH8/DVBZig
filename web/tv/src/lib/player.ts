@@ -1,13 +1,17 @@
 /**
- * DVBZig TV never owns a decoder.  A platform host injects this bridge before
- * the web application starts; the UI then controls a native media player and
- * draws its guide/OSD around the host-owned video plane.
+ * Where DVBZig TV's pictures come from. A platform host (Android TV, the
+ * Linux desktop shell) injects this bridge before the web application starts;
+ * the UI then controls a native media player and draws its guide/OSD around
+ * the host-owned video plane. In a plain browser the WebAssembly decoder in
+ * ./wasm-player plays the transport stream itself instead.
  *
  * The bridge is deliberately small enough to implement in a Linux desktop
  * shell now and in an Enigma2 plugin later.  In particular, `setVideoRect`
  * is needed for receiver hardware where the video plane sits outside the web
  * renderer and cannot be positioned by CSS.
  */
+
+import { isWasmPlaybackSupported, WasmBrowserPlayer } from './wasm-player/engine';
 
 export const HOST_PLAYER_PROTOCOL_VERSION = 1;
 
@@ -77,6 +81,7 @@ export interface HostRemote {
 }
 
 export type PlayerAvailability = 'available' | 'unavailable' | 'incompatible';
+export type PlayerBackend = 'native' | 'browser' | 'none';
 
 export interface DvbzigTVHostBridge {
 	protocolVersion: number;
@@ -86,6 +91,8 @@ export interface DvbzigTVHostBridge {
 	setVideoRect?(rect: VideoRect): Promise<void> | void;
 	/** Optional: present when `capabilities.subtitles` is true. */
 	setSubtitles?(enabled: boolean): Promise<void> | void;
+	/** Optional: present when `capabilities.audioTracks` is true. */
+	setAudioDescription?(enabled: boolean): Promise<void> | void;
 	/** Optional: an app host's own screen for choosing the DVBZig server. */
 	openHostSettings?(): Promise<void> | void;
 	subscribe(listener: (event: PlaybackEvent) => void): (() => void) | void;
@@ -98,6 +105,7 @@ declare global {
 }
 
 export interface HostPlayer {
+	readonly backend: PlayerBackend;
 	readonly availability: PlayerAvailability;
 	readonly capabilities: HostPlayerCapabilities | null;
 	play(request: PlaybackRequest): Promise<void>;
@@ -105,6 +113,10 @@ export interface HostPlayer {
 	setVideoRect(rect: VideoRect): Promise<void>;
 	setSubtitles(enabled: boolean): Promise<void>;
 	subscribe(listener: (event: PlaybackEvent) => void): () => void;
+	/** Browser backend only: the canvas the picture is drawn on, and one above it for subtitles. */
+	attachCanvas?(canvas: HTMLCanvasElement | null, overlay?: HTMLCanvasElement | null): void;
+	/** Optional: mix in (or play) the audio description track. Present when `capabilities.audioTracks` is true. */
+	setAudioDescription?(enabled: boolean): Promise<void>;
 }
 
 const unavailableCapabilities: HostPlayerCapabilities = {
@@ -129,6 +141,8 @@ export function detectHostPlayer(): PlayerAvailability {
 }
 
 class BrowserFallbackPlayer implements HostPlayer {
+	readonly backend: PlayerBackend = 'none';
+
 	get availability(): PlayerAvailability {
 		return detectHostPlayer();
 	}
@@ -142,19 +156,19 @@ class BrowserFallbackPlayer implements HostPlayer {
 		if (state === 'incompatible') {
 			throw new Error('This DVBZig TV host uses an incompatible player bridge.');
 		}
-		throw new Error('No DVBZig TV player app is attached to this page.');
+		throw new Error('This browser cannot run the DVBZig decoder (it needs WebAssembly, WebGL and Web Audio).');
 	}
 
 	async stop(): Promise<void> {
-		// A browser fallback cannot own a native playback session.
+		// No playback backend is available.
 	}
 
 	async setVideoRect(_: VideoRect): Promise<void> {
-		// A browser fallback has no hardware plane to position.
+		// No hardware plane is available.
 	}
 
 	async setSubtitles(_: boolean): Promise<void> {
-		// Nothing is playing in a plain browser.
+		// No playback backend is available.
 	}
 
 	subscribe(_: (event: PlaybackEvent) => void): () => void {
@@ -163,6 +177,8 @@ class BrowserFallbackPlayer implements HostPlayer {
 }
 
 class NativeHostPlayer implements HostPlayer {
+	readonly backend: PlayerBackend = 'native';
+
 	get availability(): PlayerAvailability {
 		return detectHostPlayer();
 	}
@@ -196,6 +212,10 @@ class NativeHostPlayer implements HostPlayer {
 		await this.requireBridge().setSubtitles?.(enabled);
 	}
 
+	async setAudioDescription(enabled: boolean): Promise<void> {
+		await this.requireBridge().setAudioDescription?.(enabled);
+	}
+
 	subscribe(listener: (event: PlaybackEvent) => void): () => void {
 		const stop = this.requireBridge().subscribe(listener);
 		return typeof stop === 'function' ? stop : () => undefined;
@@ -203,12 +223,13 @@ class NativeHostPlayer implements HostPlayer {
 }
 
 /**
- * Obtain the normalised player facade once at application start.  Linux hosts
- * inject `window.dvbzigTV` before loading `/tv/`; an ordinary browser receives
- * a safe, explicit unavailable state instead of an attempted TS decode.
+ * Obtain the normalised player facade once at application start.
+ * 1. Compatible native DVBZig host bridge -> NativeHostPlayer
+ * 2. Browser that can run the WebAssembly decoder -> WasmBrowserPlayer
+ * 3. Otherwise -> BrowserFallbackPlayer (unsupported)
  */
 export function getHostPlayer(): HostPlayer {
-	return detectHostPlayer() === 'available'
-		? new NativeHostPlayer()
-		: new BrowserFallbackPlayer();
+	if (detectHostPlayer() === 'available') return new NativeHostPlayer();
+	if (isWasmPlaybackSupported()) return new WasmBrowserPlayer();
+	return new BrowserFallbackPlayer();
 }

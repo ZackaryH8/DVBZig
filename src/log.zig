@@ -34,6 +34,7 @@ pub const scopes = [_][]const u8{
     "main", // startup and shutdown
     "config", // environment validation
     "http", // the access log, slow and failed requests
+    "tls", // the built-in HTTPS listener and its certificates
     "httpz", // the vendored HTTP server library
     "auth", // sign-ins, sign-outs, password changes
     "stream", // live-stream sessions

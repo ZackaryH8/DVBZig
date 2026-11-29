@@ -3,6 +3,7 @@ const httpz = @import("httpz");
 const app_module = @import("../app.zig");
 const App = app_module.App;
 const reply = @import("../response.zig");
+const tls = @import("../../tls.zig");
 
 /// Static assets and health probes need no application state, so they are
 /// served concurrently and a health check never waits behind the API.
@@ -16,6 +17,11 @@ pub fn register(router: anytype) void {
     // The TV client is a separate Vite application.  Its bundle uses hashed
     // nested asset names, so unlike the small operations SPA it needs an
     // explicitly scoped static mount rather than one literal route per file.
+    // HTTPS details for the TV app, and DVBZig's own certificate authority
+    // for anyone who wants their browsers to trust it without a warning.
+    // Neither is secret; the authority's private key never leaves the server.
+    router.get("/tls/info", tlsInfo, .{ .data = app_module.media });
+    router.get("/tls/dvbzig-ca.crt", tlsAuthority, .{ .data = app_module.media });
     router.get("/tv", tvAsset, .{ .data = app_module.media });
     router.get("/tv/*", tvAsset, .{ .data = app_module.media });
 }
@@ -38,6 +44,27 @@ fn css(app: *App, _: *httpz.Request, res: *httpz.Response) !void {
 
 fn javascript(app: *App, _: *httpz.Request, res: *httpz.Response) !void {
     return asset(app, res, "app.js", "application/javascript; charset=utf-8");
+}
+
+fn tlsInfo(_: *App, _: *httpz.Request, res: *httpz.Response) !void {
+    const body = try std.fmt.allocPrint(res.arena, "{{\"https_port\":{d},\"authority\":{s}}}", .{
+        tls.port(),
+        if (tls.ca_path != null and tls.port() != 0) "\"/tls/dvbzig-ca.crt\"" else "null",
+    });
+    reply.text(res, 200, "application/json", body);
+}
+
+fn tlsAuthority(app: *App, _: *httpz.Request, res: *httpz.Response) !void {
+    const path = tls.ca_path orelse {
+        reply.text(res, 404, "text/plain; charset=utf-8", "DVBZig is not using its own certificate\n");
+        return;
+    };
+    const body = std.Io.Dir.cwd().readFileAlloc(app.io, path, res.arena, .limited(64 * 1024)) catch {
+        reply.text(res, 404, "text/plain; charset=utf-8", "Certificate not found\n");
+        return;
+    };
+    res.header("Content-Disposition", "attachment; filename=\"dvbzig-ca.crt\"");
+    reply.text(res, 200, "application/x-x509-ca-cert", body);
 }
 
 fn tvAsset(app: *App, req: *httpz.Request, res: *httpz.Response) !void {

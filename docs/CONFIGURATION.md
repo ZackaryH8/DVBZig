@@ -171,10 +171,42 @@ database is **first created**. After that, rename the server in
 Settings → General; this variable is then ignored, so a restart can't undo a
 name chosen in the console.
 
+### `DVBZIG_HTTPS_PORT`
+
+Default `6443`. Port for DVBZig's built-in HTTPS, served alongside
+`DVBZIG_HTTP_PORT` on the same address. The TV app needs it to play HD
+channels in a web browser (browsers only let secure pages use their HD video
+decoder); everything else works on either. `0` turns HTTPS off.
+
+DVBZig makes its own certificate authority and server certificate in
+`<data dir>/tls/` on first start, naming the host name, `<host name>.local`,
+`localhost` and every address of the machine, and renews the certificate
+before it expires or when the addresses change. Browsers warn once about a
+certificate they don't recognise; see [INSTALL.md](INSTALL.md#hd-channels-in-a-browser)
+for how to accept it or to install `/tls/dvbzig-ca.crt` so there is no warning.
+
+HTTPS uses the system's OpenSSL library (`libssl.so.3`) and the `openssl`
+command, which most Linux systems already have (`apt install openssl`
+otherwise; the Docker image includes both). Without them DVBZig logs why and
+serves plain HTTP only.
+
+Viewers' own addresses still reach the trusted-network checks and the logs:
+DVBZig passes them from its HTTPS side to its HTTP side over loopback. With
+`DVBZIG_BIND_ADDRESS` set to one LAN address that isn't possible, and HTTPS
+viewers then appear as that address (the log says so at start).
+
+### `DVBZIG_TLS_CERT` and `DVBZIG_TLS_KEY`
+
+Default: unset. A certificate chain and its private key, as PEM files, to
+use for HTTPS instead of DVBZig's own (for example one from your own domain).
+Set both or neither. In Docker, put the files in `DVBZIG_DATA_PATH` and name
+them as `/var/lib/dvbzig/<file>`.
+
 ### `DVBZIG_COOKIE_SECURE`
 
 Default `0`. Set to `1` (or `true`, `yes`, `on`) when people reach the
-console over HTTPS, usually through a reverse proxy. Sign-in cookies are then
+console only over HTTPS, usually through a reverse proxy. Leave it at `0`
+with the built-in HTTPS, which serves `http://` and `https://` side by side. Sign-in cookies are then
 marked HTTPS-only. Leave it at `0` for plain `http://` on your LAN, or
 sign-in won't work.
 

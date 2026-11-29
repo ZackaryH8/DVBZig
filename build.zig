@@ -46,4 +46,52 @@ pub fn build(b: *std.Build) void {
     unit_tests.root_module.addImport("httpz", httpz.module("httpz"));
     unit_tests.root_module.linkSystemLibrary("sqlite3", .{});
     test_step.dependOn(&b.addRunArtifact(unit_tests).step);
+
+    // ---- browser decoder (src/wasm) ----
+    // The /tv/ web app plays MPEG-TS in a plain browser with this freestanding
+    // WebAssembly decoder; the server never transcodes or remuxes. It is built
+    // into web/tv/public so Vite serves it in development and copies it into
+    // the bundle. Always optimised: a Debug decoder cannot keep up with live TV.
+    const wasm_optimize = b.option(std.builtin.OptimizeMode, "wasm-optimize", "Optimisation for the browser decoder (default ReleaseFast)") orelse .ReleaseFast;
+    const wasm = b.addExecutable(.{
+        .name = "dvbzig-decoder",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/wasm/main.zig"),
+            .target = b.resolveTargetQuery(.{
+                .cpu_arch = .wasm32,
+                .os_tag = .freestanding,
+                .cpu_features_add = std.Target.wasm.featureSet(&.{ .simd128, .bulk_memory }),
+            }),
+            .optimize = wasm_optimize,
+            .strip = true,
+        }),
+    });
+    wasm.entry = .disabled;
+    wasm.rdynamic = true;
+    const wasm_update = b.addUpdateSourceFiles();
+    wasm_update.addCopyFileToSource(wasm.getEmittedBin(), "web/tv/public/dvbzig-decoder.wasm");
+    const wasm_step = b.step("wasm", "Build the browser decoder into web/tv/public");
+    wasm_step.dependOn(&wasm_update.step);
+
+    const decoder_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/wasm/player.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    test_step.dependOn(&b.addRunArtifact(decoder_tests).step);
+
+    const check = b.addExecutable(.{
+        .name = "decoder-check",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/wasm/check.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+        }),
+    });
+    const check_run = b.addRunArtifact(check);
+    if (b.args) |args| check_run.addArgs(args);
+    const check_step = b.step("decoder-check", "Decode a TS file natively with the browser decoder");
+    check_step.dependOn(&check_run.step);
 }

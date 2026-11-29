@@ -174,6 +174,9 @@ cat >"$env_file" <<EOF
 # .env.example or docs/CONFIGURATION.md for every option, then run
 #   docker compose up -d
 DVBZIG_PORT=$port
+DVBZIG_HTTPS_PORT=$(existing DVBZIG_HTTPS_PORT 6443)
+DVBZIG_TLS_CERT=$(existing DVBZIG_TLS_CERT '')
+DVBZIG_TLS_KEY=$(existing DVBZIG_TLS_KEY '')
 DVBZIG_BIND_ADDRESS=$(existing DVBZIG_BIND_ADDRESS '')
 DVBZIG_TRUSTED_NETWORKS=$trusted
 DVBZIG_DATA_PATH=$data_path
@@ -209,7 +212,12 @@ else
   echo "    docker compose up -d"
 fi
 echo
+https_port=$(existing DVBZIG_HTTPS_PORT 6443)
 echo "  Open http://$address:$port in a browser."
 echo "  Sign in as admin / admin; you will be asked to choose a new password."
+if [[ $https_port != 0 ]]; then
+  echo "  TV app with HD channels: https://$address:$https_port/tv/"
+  echo "    (the first time, your browser asks whether to trust DVBZig's certificate)"
+fi
 echo "  Logs:   docker compose logs -f dvbzig"
 echo "  Guide:  docs/INSTALL.md"

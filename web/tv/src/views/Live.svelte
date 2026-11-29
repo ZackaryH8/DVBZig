@@ -8,19 +8,21 @@
 		guide,
 		hasReminder,
 		hostRemote,
+		hostAudioDescription,
 		hostSubtitles,
 		isFavourite,
 		isHd,
 		isRadio,
-		nativeVideo,
 		neighbour,
 		rx,
 		say,
 		setPreference,
 		toggleFavourite,
 		tune,
+		videoSupported,
 	} from '../lib/receiver.svelte';
 	import { dayName, minutesLabel } from '../lib/time';
+	import { canSwitchToSecureAddress, switchToSecureAddress } from '../lib/wasm-player/engine';
 
 	let bannerVisible = $state(true);
 	let expanded = $state(false);
@@ -125,6 +127,12 @@
 	}
 
 	function select() {
+		if (rx.playback === 'error' && rx.current) {
+			if (switchToSecureAddress()) return;
+			void tune(rx.current);
+			show();
+			return;
+		}
 		if (!bannerVisible) return show();
 		if (shown && !shownIsNow && channel) {
 			rx.info = { channel, entry: shown };
@@ -191,6 +199,13 @@
 					say(rx.prefs.subtitles ? 'Subtitles on' : 'Subtitles off');
 				}
 				return true;
+			case 'audio-description':
+				if (!hostAudioDescription) say('Audio description is not available in this player');
+				else {
+					setPreference('audioDescription', !rx.prefs.audioDescription);
+					say(rx.prefs.audioDescription ? 'Audio description on' : 'Audio description off');
+				}
+				return true;
 			case 'back':
 				if (bannerVisible) hide();
 				else if (rx.previous) void tune(rx.previous);
@@ -201,7 +216,7 @@
 	}
 </script>
 
-<div class="live" class:native={nativeVideo && rx.current && !isRadio(rx.current)}>
+<div class="live" class:native={videoSupported && rx.current && !isRadio(rx.current)}>
 	{#if rx.current && isRadio(rx.current)}
 		<div class="rx-backdrop"></div>
 		<div class="radio">
@@ -209,16 +224,18 @@
 			<strong>{rx.current.name}</strong>
 			{#if current}<span>{current.programme.title}</span>{/if}
 		</div>
-	{:else if !nativeVideo}
+	{:else if !videoSupported}
 		<div class="nopicture">
 			<div class="box">
 				<h1>Live TV plays in the DVBZig TV app</h1>
-				<p>This web browser can show the TV Guide, Planner and Search, but it cannot play broadcast television. Open DVBZig TV on your Android TV box or Linux desktop to watch.</p>
+				<p>This browser cannot play broadcast television. Open DVBZig TV in a supported browser, or on your Android TV box or Linux desktop, to watch.</p>
 				<p class="soft">Press GUIDE (or G) to browse what is on.</p>
 			</div>
 		</div>
 	{:else if rx.playback === 'error'}
-		<div class="nopicture"><div class="box"><h1>No picture</h1><p>{rx.playbackError || 'This channel could not be played.'}</p><p class="soft">Press SELECT on another channel, or CH+ / CH− to try again.</p></div></div>
+		<!-- svelte-ignore a11y_click_events_have_key_events -->
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div class="nopicture" onclick={() => { if (rx.current && !switchToSecureAddress()) void tune(rx.current); }}><div class="box"><h1>No picture</h1><p>{rx.playbackError || 'This channel could not be played.'}</p>{#if !canSwitchToSecureAddress()}<p class="soft">Press SELECT to retry, or CH+ / CH− to change channel.</p>{/if}</div></div>
 	{/if}
 
 	{#if bannerVisible && channel && q}

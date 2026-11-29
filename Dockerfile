@@ -1,10 +1,3 @@
-FROM node:22-bookworm-slim AS web-build
-WORKDIR /web
-COPY web/package.json web/package-lock.json ./
-RUN npm ci
-COPY web ./
-RUN npm run check && npm run build
-
 FROM ubuntu:24.04 AS build
 ARG ZIG_VERSION=0.16.0
 # Set by BuildKit to the platform being built (amd64 on a PC, arm64 on a
@@ -27,11 +20,22 @@ COPY db ./db
 # binary built on a CI server with AVX-512 dies with SIGILL (exit 132) on an
 # ordinary desktop CPU or a Raspberry Pi. Baseline runs on every x86-64 and
 # arm64 machine.
-RUN zig build test && zig build -Doptimize=ReleaseSafe -Dcpu=baseline
+# The browser TV player's WebAssembly decoder is built here too; the web
+# stage copies it in (it lands in web/tv/public, as in a checkout).
+RUN zig build test && zig build -Doptimize=ReleaseSafe -Dcpu=baseline && zig build wasm
+
+FROM node:22-bookworm-slim AS web-build
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web ./
+COPY --from=build /src/web/tv/public/dvbzig-decoder.wasm ./tv/public/
+RUN npm run check && npm run build
 
 FROM ubuntu:24.04
 # tzdata lets TZ take effect: the daily guide refresh time is local time.
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libsqlite3-0 tzdata && rm -rf /var/lib/apt/lists/*
+# openssl provides the TLS library and certificate tool for built-in HTTPS.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libsqlite3-0 tzdata openssl && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --create-home dvbzig \
   && install -d -o dvbzig -g dvbzig /var/lib/dvbzig
 COPY --from=build /src/zig-out/bin/dvbzig /usr/local/bin/dvbzig
@@ -49,7 +53,7 @@ ENV DVBZIG_DATA_DIR=/var/lib/dvbzig \
     DVBZIG_HTTP_PORT=6565 \
     TZ=Europe/London
 VOLUME ["/var/lib/dvbzig"]
-EXPOSE 6565/tcp 65001/udp 1900/udp
+EXPOSE 6565/tcp 6443/tcp 65001/udp 1900/udp
 # The image has no curl; bash's /dev/tcp is enough to ask for /healthz on
 # whatever port and address the container was configured with.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
