@@ -1,0 +1,77 @@
+plugins {
+    id "com.android.application"
+}
+
+// The TV web UI is bundled into the APK so the app always matches its own
+// host bridge. Build it first with `npm run build:tv` in web/ (build.sh does
+// this). A locally supplied font in fonts/local is not packaged by default:
+// the app fetches it from the server instead, like any other file missing
+// here. `-PbundleLocalFonts` packages it, for a personal APK that is never
+// published.
+def tvDist = file("../../web/dist/tv")
+def bundleLocalFonts = project.hasProperty("bundleLocalFonts")
+def tvAssets = layout.buildDirectory.dir("generated/tvAssets")
+
+def copyTvUi = tasks.register("copyTvUi", Sync) {
+    from(tvDist) {
+        if (!bundleLocalFonts) exclude "fonts/local/**"
+        exclude "fonts/local/old/**"
+    }
+    into(tvAssets.map { it.dir("tv") })
+    doFirst {
+        if (!new File(tvDist, "index.html").exists()) {
+            throw new GradleException("web/dist/tv is missing. Run `npm run build:tv` in web/ first (or android/build.sh).")
+        }
+    }
+}
+
+android {
+    namespace "io.github.zackaryh8.dvbzig.tv"
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "io.github.zackaryh8.dvbzig.tv"
+        minSdk 24
+        targetSdk 36
+        versionCode 1
+        versionName "0.1.1"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+            // Signed with the local debug key so `build.sh release` installs
+            // without a keystore. Replace before publishing to a store.
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            assets.srcDir(tvAssets)
+        }
+    }
+}
+
+tasks.named("preBuild") { dependsOn(copyTvUi) }
+
+dependencies {
+    def media3 = "1.9.0"
+    implementation "androidx.media3:media3-exoplayer:$media3"
+    implementation "androidx.media3:media3-ui:$media3"
+    // MPEG-1 Layer II (SD channels) and AC-3 fallback when the device has no
+    // platform decoder. Jellyfin's build of the Media3 FFmpeg extension; its
+    // version must track media3.
+    implementation "org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1"
+    implementation "androidx.webkit:webkit:1.14.0"
+}

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DVBZig TV</string>
+    <string name="setup_title">Connect to DVBZig</string>
+    <string name="setup_searching">Looking for DVBZig on your network…</string>
+    <string name="setup_found">DVBZig servers on your network</string>
+    <string name="setup_none">No DVBZig server answered. Type its address below.</string>
+    <string name="setup_address_hint">192.168.0.10:6565</string>
+    <string name="setup_address_label">Server address</string>
+    <string name="setup_connect">Connect</string>
+    <string name="setup_search_again">Search again</string>
+    <string name="setup_checking">Checking %1$s…</string>
+    <string name="setup_failed">Could not reach DVBZig at %1$s (%2$s).</string>
+</resources>

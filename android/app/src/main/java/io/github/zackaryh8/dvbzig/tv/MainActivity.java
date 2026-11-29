@@ -1,0 +1,537 @@
+package io.github.zackaryh8.dvbzig.tv;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.ServiceWorkerClient;
+import android.webkit.ServiceWorkerController;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import androidx.annotation.OptIn;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.ui.AspectRatioFrameLayout;
+import androidx.media3.ui.PlayerView;
+import androidx.webkit.ScriptHandler;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.Collections;
+
+/**
+ * DVBZig TV for Android TV: the {@code /tv/} web UI in a transparent WebView
+ * over a native ExoPlayer surface, joined by the {@code window.dvbzigTV}
+ * bridge (protocol 1, see desktop/linux/README.md and docs/TV_APP.md).
+ */
+@OptIn(markerClass = UnstableApi.class)
+public final class MainActivity extends Activity implements TvPlayer.Listener {
+    private static final String TAG = "DVBZigTV";
+    static final String EXTRA_SERVER = "server";
+    private static final int REQUEST_SETUP = 1;
+    /** How long OK or BACK must be held to count as a hold rather than a press. */
+    private static final long HOLD_MS = 600;
+
+    private static final String BRIDGE_SCRIPT = "(() => {\n"
+            + "  if (window.dvbzigTV || !window.DVBZigAndroid) return;\n"
+            + "  const host = window.DVBZigAndroid;\n"
+            + "  const listeners = new Set();\n"
+            + "  const post = (message) => host.post(JSON.stringify(message));\n"
+            + "  const markNative = () => document.documentElement.classList.add('dvbzig-native-video');\n"
+            + "  if (document.documentElement) markNative();\n"
+            + "  else document.addEventListener('DOMContentLoaded', markNative, { once: true });\n"
+            + "  window.__dvbzigTVEvent = (event) => { for (const listener of listeners) listener(event); };\n"
+            + "  window.__dvbzigTVRemote = (command) => {\n"
+            + "    window.dispatchEvent(new CustomEvent('dvbzig-tv-remote', { detail: command }));\n"
+            + "  };\n"
+            + "  window.dvbzigTV = {\n"
+            + "    protocolVersion: 1,\n"
+            + "    capabilities: {\n"
+            + "      platform: 'android-tv',\n"
+            + "      videoPlane: { present: true, positionable: true, background: true },\n"
+            + "      pip: true,\n"
+            + "      audioTracks: false,\n"
+            + "      subtitles: true,\n"
+            + "      remote: { guide: 'Hold OK', home: 'Hold BACK', colourKeys: false, infoKey: false },\n"
+            + "    },\n"
+            + "    play: (request) => { post({ type: 'play', request }); return Promise.resolve(); },\n"
+            + "    stop: () => { post({ type: 'stop' }); return Promise.resolve(); },\n"
+            + "    setVideoRect: (rect) => { post({ type: 'video-rect', rect }); return Promise.resolve(); },\n"
+            + "    setSubtitles: (enabled) => { post({ type: 'subtitles', enabled: Boolean(enabled) }); return Promise.resolve(); },\n"
+            + "    openHostSettings: () => { post({ type: 'host-settings' }); return Promise.resolve(); },\n"
+            + "    subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },\n"
+            + "  };\n"
+            + "})();\n";
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    private FrameLayout root;
+    private PlayerView video;
+    private WebView web;
+    private TvPlayer player;
+    private BundledUi bundled;
+    private String origin;
+    private ScriptHandler bridgeScript;
+
+    /** The last channel asked for, replayed when the app comes back to the front. */
+    private JSONObject currentRequest;
+    private boolean resumeOnStart;
+    private boolean pageFailed;
+
+    private boolean backPressed;
+    private boolean backHeld;
+    /** OK's key-down, held back until we know it is a press and not a hold. */
+    private KeyEvent okDown;
+    private boolean okHeld;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0);
+        buildViews();
+        player = new TvPlayer(this, video, this);
+
+        String requested = Server.normalise(getIntent().getStringExtra(EXTRA_SERVER));
+        if (requested != null) Server.save(this, requested);
+        origin = Server.saved(this);
+        if (origin == null) openSetup(null);
+        else load();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String requested = Server.normalise(intent.getStringExtra(EXTRA_SERVER));
+        if (requested != null && !requested.equals(origin)) {
+            Server.save(this, requested);
+            origin = requested;
+            load();
+        }
+    }
+
+    private void buildViews() {
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+
+        video = new PlayerView(this);
+        video.setUseController(false);
+        video.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
+        video.setShutterBackgroundColor(Color.BLACK);
+        video.setFocusable(false);
+        video.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        video.setVisibility(View.INVISIBLE);
+        root.addView(video, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        web = new WebView(this);
+        web.setBackgroundColor(Color.TRANSPARENT);
+        web.setFocusable(true);
+        web.setFocusableInTouchMode(true);
+        // The page draws its own focus; without this Android TV outlines the
+        // whole focused WebView, a thin grey frame round the picture.
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            web.setDefaultFocusHighlightEnabled(false);
+        }
+        root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
+    private void load() {
+        player.stop();
+        currentRequest = null;
+        hideVideo();
+        pageFailed = false;
+
+        boolean documentStart = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT);
+        bundled = new BundledUi(getAssets(), origin, documentStart ? null : BRIDGE_SCRIPT);
+
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        // The UI sizes itself in container units; a system font scale would break it.
+        settings.setTextZoom(100);
+        settings.setSupportZoom(false);
+        settings.setUserAgentString(settings.getUserAgentString() + " DVBZigTV-Android/" + BuildConfigInfo.VERSION);
+        CookieManager.getInstance().setAcceptCookie(true);
+
+        web.removeJavascriptInterface("DVBZigAndroid");
+        web.addJavascriptInterface(new Bridge(), "DVBZigAndroid");
+        if (documentStart) {
+            // Scoped to the paired server; replaced when the server changes.
+            if (bridgeScript != null) bridgeScript.remove();
+            bridgeScript = WebViewCompat.addDocumentStartJavaScript(web, BRIDGE_SCRIPT, Collections.singleton(origin));
+        }
+
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return bundled.intercept(request.getUrl(), request.getMethod());
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                // The bridge must never be offered to another site.
+                return !Server.sameOrigin(request.getUrl(), origin);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (!request.isForMainFrame()) return;
+                pageFailed = true;
+                openSetup(error.getDescription() == null ? "no answer" : error.getDescription().toString());
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                web.requestFocus();
+            }
+        });
+        if (android.os.Build.VERSION.SDK_INT >= 24) {
+            ServiceWorkerController.getInstance().setServiceWorkerClient(new ServiceWorkerClient() {
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
+                    return bundled.intercept(request.getUrl(), request.getMethod());
+                }
+            });
+        }
+        Log.i(TAG, "Loading " + Server.uiUrl(origin));
+        web.loadUrl(Server.uiUrl(origin));
+        web.requestFocus();
+    }
+
+    private void openSetup(String error) {
+        Intent intent = new Intent(this, SetupActivity.class);
+        if (origin != null) intent.putExtra(SetupActivity.EXTRA_CURRENT, origin);
+        if (error != null) intent.putExtra(SetupActivity.EXTRA_ERROR, error);
+        startActivityForResult(intent, REQUEST_SETUP);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_SETUP) return;
+        String chosen = resultCode == RESULT_OK && data != null ? data.getStringExtra(EXTRA_SERVER) : null;
+        if (chosen != null) {
+            Server.save(this, chosen);
+            origin = chosen;
+            load();
+        } else if (origin == null || pageFailed) {
+            finish();
+        }
+    }
+
+    // ---- bridge: JavaScript → host ------------------------------------
+
+    private final class Bridge {
+        @JavascriptInterface
+        public void post(String json) {
+            main.post(() -> handle(json));
+        }
+    }
+
+    private void handle(String json) {
+        // Only the paired server's page may drive the player.
+        if (!Server.sameOrigin(Uri.parse(String.valueOf(web.getUrl())), origin)) return;
+        JSONObject message;
+        try {
+            message = new JSONObject(json);
+        } catch (JSONException invalid) {
+            emit("error", "The TV host received an invalid web-player command.");
+            return;
+        }
+        switch (message.optString("type")) {
+            case "play": {
+                JSONObject request = message.optJSONObject("request");
+                String url = request == null ? null : request.optString("streamUrl", null);
+                Uri uri = url == null ? null : Uri.parse(url);
+                if (uri == null || !Server.sameOrigin(uri, origin) || uri.getPath() == null
+                        || !uri.getPath().startsWith("/api/v1/channels/")) {
+                    emit("error", "The TV app refused a stream outside its paired DVBZig server.");
+                    return;
+                }
+                currentRequest = new JSONObject();
+                try {
+                    currentRequest.put("channelId", request.optString("channelId"));
+                    currentRequest.put("channelName", request.optString("channelName"));
+                    currentRequest.put("streamUrl", url);
+                } catch (JSONException ignored) {
+                    // Strings into a fresh object cannot fail.
+                }
+                startPlayback();
+                return;
+            }
+            case "stop":
+                currentRequest = null;
+                player.stop();
+                hideVideo();
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                return;
+            case "video-rect":
+                applyRect(message.optJSONObject("rect"));
+                return;
+            case "subtitles":
+                player.setSubtitles(message.optBoolean("enabled"));
+                return;
+            case "host-settings":
+                openSetup(null);
+                return;
+            default:
+                emit("error", "The TV app received an unknown player command.");
+        }
+    }
+
+    private void startPlayback() {
+        String url = currentRequest.optString("streamUrl");
+        // ExoPlayer has its own HTTP stack, so hand it the WebView's session.
+        String cookie = CookieManager.getInstance().getCookie(url);
+        player.play(url, cookie);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private void applyRect(JSONObject rect) {
+        if (rect == null) {
+            hideVideo();
+            emit("error", "The TV app received an invalid video rectangle.");
+            return;
+        }
+        double x = rect.optDouble("x", Double.NaN);
+        double y = rect.optDouble("y", Double.NaN);
+        double w = rect.optDouble("width", Double.NaN);
+        double h = rect.optDouble("height", Double.NaN);
+        if (Double.isNaN(x) || Double.isNaN(y) || Double.isNaN(w) || Double.isNaN(h)
+                || Double.isInfinite(x + y + w + h) || w < 0 || h < 0) {
+            hideVideo();
+            emit("error", "The TV app received an invalid video rectangle.");
+            return;
+        }
+        if (!rect.optBoolean("visible", false)) {
+            hideVideo();
+            return;
+        }
+        // CSS pixels → device pixels; the page uses width=device-width at scale 1.
+        float density = getResources().getDisplayMetrics().density;
+        int stageW = root.getWidth();
+        int stageH = root.getHeight();
+        int left = clamp((int) Math.floor(x * density), 0, stageW);
+        int top = clamp((int) Math.floor(y * density), 0, stageH);
+        int right = clamp((int) Math.ceil((x + w) * density), 0, stageW);
+        int bottom = clamp((int) Math.ceil((y + h) * density), 0, stageH);
+        if (stageW > 0 && (right - left <= 0 || bottom - top <= 0)) {
+            hideVideo();
+            return;
+        }
+        FrameLayout.LayoutParams params;
+        if (stageW == 0 || (left == 0 && top == 0 && right >= stageW && bottom >= stageH)) {
+            params = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        } else {
+            params = new FrameLayout.LayoutParams(right - left, bottom - top);
+            params.leftMargin = left;
+            params.topMargin = top;
+        }
+        video.setLayoutParams(params);
+        video.setVisibility(View.VISIBLE);
+    }
+
+    private static int clamp(int value, int low, int high) {
+        return Math.max(low, Math.min(high, value));
+    }
+
+    private void hideVideo() {
+        video.setVisibility(View.INVISIBLE);
+    }
+
+    // ---- bridge: host → JavaScript ------------------------------------
+
+    @Override
+    public void onState(String state, String error) {
+        if ("error".equals(state) || "ended".equals(state)) {
+            hideVideo();
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+        emit(state, error);
+    }
+
+    private void emit(String state, String error) {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("state", state);
+            if (currentRequest != null) payload.put("request", currentRequest);
+            if (error != null) payload.put("error", new JSONObject().put("message", error));
+        } catch (JSONException ignored) {
+            return;
+        }
+        web.evaluateJavascript("window.__dvbzigTVEvent?.(" + payload + ");", null);
+    }
+
+    private void remote(String type, String value) {
+        JSONObject command = new JSONObject();
+        try {
+            command.put("type", type);
+            if (value != null) command.put("value", value);
+        } catch (JSONException ignored) {
+            return;
+        }
+        web.evaluateJavascript("window.__dvbzigTVRemote?.(" + command + ");", null);
+    }
+
+    // ---- the remote ----------------------------------------------------
+
+    /**
+     * Keys with no keyboard equivalent become remote commands. The D-pad,
+     * OK and digits stay ordinary key events, so text boxes (sign-in)
+     * still work and the UI's own keyboard handling sees arrows and Enter.
+     */
+    private static String commandFor(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_GUIDE:
+            // The Shield remote has no GUIDE key: play/pause opens the guide.
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_TV_INPUT:
+                return "guide";
+            case KeyEvent.KEYCODE_INFO:
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                return "info";
+            case KeyEvent.KEYCODE_MENU:
+            case KeyEvent.KEYCODE_SETTINGS:
+                return "home";
+            case KeyEvent.KEYCODE_CHANNEL_UP:
+            case KeyEvent.KEYCODE_PAGE_UP:
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+                return "channel-up";
+            case KeyEvent.KEYCODE_CHANNEL_DOWN:
+            case KeyEvent.KEYCODE_PAGE_DOWN:
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                return "channel-down";
+            case KeyEvent.KEYCODE_CAPTIONS:
+                return "subtitles";
+            case KeyEvent.KEYCODE_PROG_RED:
+                return "red";
+            case KeyEvent.KEYCODE_PROG_GREEN:
+                return "green";
+            case KeyEvent.KEYCODE_PROG_YELLOW:
+                return "yellow";
+            case KeyEvent.KEYCODE_PROG_BLUE:
+                return "blue";
+            default:
+                return null;
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+
+        if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
+            if (origin == null || pageFailed) return super.dispatchKeyEvent(event);
+            // Press: the UI's BACK. Hold: Home (the Shield remote has no HOME
+            // key the app can see).
+            if (down) {
+                if (event.getRepeatCount() == 0) {
+                    backPressed = true;
+                    backHeld = false;
+                } else if (backPressed && !backHeld && held(event)) {
+                    backHeld = true;
+                    remote("home", null);
+                }
+            } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                if (backPressed && !backHeld) remote("back", null);
+                backPressed = false;
+            }
+            return true;
+        }
+
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            if (origin == null || pageFailed) return super.dispatchKeyEvent(event);
+            // Press: an ordinary Enter for the page (forms included).
+            // Hold: the TV Guide, since the Shield remote has no GUIDE key.
+            if (down) {
+                if (event.getRepeatCount() == 0) {
+                    okDown = new KeyEvent(event);
+                    okHeld = false;
+                } else if (okDown != null && !okHeld && held(event)) {
+                    okHeld = true;
+                    remote("guide", null);
+                }
+                return true;
+            }
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                KeyEvent pressed = okDown;
+                okDown = null;
+                if (okHeld || pressed == null) return true;
+                if (!web.hasFocus()) web.requestFocus();
+                super.dispatchKeyEvent(pressed);
+                return super.dispatchKeyEvent(event);
+            }
+            return true;
+        }
+
+        if (code >= KeyEvent.KEYCODE_NUMPAD_0 && code <= KeyEvent.KEYCODE_NUMPAD_9) {
+            if (down && event.getRepeatCount() == 0) remote("digit", String.valueOf(code - KeyEvent.KEYCODE_NUMPAD_0));
+            return true;
+        }
+
+        String command = commandFor(code);
+        if (command != null) {
+            if (down && event.getRepeatCount() == 0) remote(command, null);
+            return true;
+        }
+        if (!web.hasFocus()) web.requestFocus();
+        return super.dispatchKeyEvent(event);
+    }
+
+    private static boolean held(KeyEvent event) {
+        return event.isLongPress() || event.getEventTime() - event.getDownTime() >= HOLD_MS;
+    }
+
+    // ---- lifecycle -----------------------------------------------------
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        web.onResume();
+        if (resumeOnStart && currentRequest != null) startPlayback();
+        resumeOnStart = false;
+    }
+
+    @Override
+    protected void onStop() {
+        // Give the tuner back while the app is not on screen.
+        resumeOnStart = currentRequest != null && player.isActive();
+        if (resumeOnStart) player.stop();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        web.onPause();
+        CookieManager.getInstance().flush();
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        player.release();
+        web.destroy();
+        super.onDestroy();
+    }
+}
