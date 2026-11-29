@@ -141,6 +141,114 @@
     }
   }
 
+  // ---- edit dialog ----------------------------------------------------
+
+  let editOpen = $state(false);
+  let editId = $state('');
+  let editName = $state('');
+  let editFallbacks = $state<string[]>([]);
+  let addChoice = $state('');
+  let saving = $state(false);
+  // Bumped after a logo change so the preview and the table refetch it.
+  let logoVersion = $state(Date.now());
+  const editing = $derived(byId.get(editId));
+
+  const siteOf = (channel: KnownChannel) => channel.transmitter_site || channel.multiplex_name || 'unknown transmitter';
+  const logoSrc = (channel: KnownChannel) => (channel.logo_url ? `${channel.logo_url}?v=${logoVersion}` : null);
+  const stem = (name: string) => normalise(name).replace(/\s*hd$/, '').replace(/[^a-z0-9]/g, '');
+
+  /// The SD or HD version of a channel, matched by name: the one fallback
+  /// worth offering in a single click.
+  const counterpart = $derived.by(() => {
+    if (!editing) return null;
+    const wantHd = !isHd(editing.service_type);
+    return (
+      catalogue.channels.find(
+        (channel) =>
+          channel.id !== editing.id &&
+          !channel.is_stale &&
+          isHd(channel.service_type) === wantHd &&
+          isTelevision(channel.service_type) &&
+          stem(channel.broadcast_name) === stem(editing.broadcast_name) &&
+          !editFallbacks.includes(channel.id),
+      ) ?? null
+    );
+  });
+
+  const fallbackOptions = $derived(
+    editing
+      ? catalogue.channels
+          .filter((channel) => channel.id !== editing.id && !channel.is_stale && (isTelevision(channel.service_type) || isRadio(channel.service_type)))
+          .filter((channel) => !editFallbacks.includes(channel.id) && !editing.copies.includes(channel.id))
+          .slice()
+          .sort((a, b) => (a.logical_channel_number ?? 99999) - (b.logical_channel_number ?? 99999) || a.name.localeCompare(b.name))
+      : [],
+  );
+
+  function editChannel(channel: KnownChannel) {
+    editId = channel.id;
+    editName = channel.has_display_name ? channel.name : '';
+    editFallbacks = [...channel.alternates];
+    addChoice = '';
+    editOpen = true;
+  }
+
+  function moveFallback(index: number, by: number) {
+    const next = [...editFallbacks];
+    const [item] = next.splice(index, 1);
+    next.splice(index + by, 0, item);
+    editFallbacks = next;
+  }
+
+  async function saveEdit() {
+    const channel = editing;
+    if (!channel) return;
+    saving = true;
+    try {
+      const name = editName.trim();
+      if (name && name !== channel.broadcast_name) {
+        if (name !== channel.name || !channel.has_display_name) await api.renameChannel(channel.id, name);
+      } else if (channel.has_display_name) {
+        await api.resetChannelName(channel.id);
+      }
+      if (editFallbacks.join('\n') !== channel.alternates.join('\n')) await api.setChannelAlternates(channel.id, editFallbacks);
+      await refreshCatalogue();
+      editOpen = false;
+      toast(`${name || channel.broadcast_name} saved.`);
+    } catch (err) {
+      toastError(err);
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function uploadLogo(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || !editing) return;
+    try {
+      await api.uploadChannelLogo(editing.id, file);
+      logoVersion = Date.now();
+      await refreshCatalogue();
+      toast('Logo uploaded.');
+    } catch (err) {
+      toastError(err);
+    }
+  }
+
+  async function removeLogo() {
+    if (!editing) return;
+    try {
+      await api.removeChannelLogo(editing.id);
+      logoVersion = Date.now();
+      await refreshCatalogue();
+      toast('Uploaded logo removed.');
+    } catch (err) {
+      toastError(err);
+    }
+  }
+
   async function copyStream(channel: KnownChannel) {
     await copyText(streamUrl(channel));
     toast('Stream link copied. Open it in VLC or another player on your network.', 'accent');
@@ -224,6 +332,7 @@
                 <td class="num lcn">{row.lcn}</td>
                 <td>
                   <div class="row-tight">
+                    {#if logoSrc(row.channel)}<img class="logo" src={logoSrc(row.channel)} alt="" loading="lazy" />{/if}
                     <strong>{row.channel.name}</strong>
                     {#if isHd(row.channel.service_type)}<Badge tone="accent">HD</Badge>{/if}
                     {#if row.hidden}<Badge><Icon name="eye-off" size={12} />Hidden</Badge>{/if}
@@ -249,6 +358,7 @@
                       {:else}
                         <button onclick={() => setHidden(row.channel, true)}><Icon name="eye-off" size={16} />Hide from Plex and apps</button>
                       {/if}
+                      <button onclick={() => editChannel(row.channel)}><Icon name="settings" size={16} />Edit channel…</button>
                       {#if row.variantCount > 1 || row.preferred}
                         <button onclick={() => chooseRegion(row)}><Icon name="map" size={16} />Choose region…</button>
                       {/if}
@@ -282,7 +392,13 @@
               {@const status = catalogueStatus(channel)}
               <tr>
                 <td class="num">{channel.logical_channel_number ?? '—'}</td>
-                <td><strong>{channel.name}</strong><div class="small muted">{channel.provider}</div></td>
+                <td>
+                  <div class="row-tight">
+                    {#if logoSrc(channel)}<img class="logo" src={logoSrc(channel)} alt="" loading="lazy" />{/if}
+                    {#if isAdmin()}<button class="link-button" onclick={() => editChannel(channel)}><strong>{channel.name}</strong></button>{:else}<strong>{channel.name}</strong>{/if}
+                  </div>
+                  <div class="small muted">{channel.provider}{#if channel.has_display_name} · broadcast as {channel.broadcast_name}{/if}</div>
+                </td>
                 <td>{kind(channel)}</td>
                 <td><div>{channel.multiplex_name || mhz(channel.frequency_hz)}</div><div class="small muted">{channel.transmitter_site} · {channel.delivery_system}</div></td>
                 <td><Badge tone={status.tone}>{status.label}</Badge></td>
@@ -315,7 +431,145 @@
   {/snippet}
 </Dialog>
 
+<Dialog bind:open={editOpen} size="lg" title={editing ? `Edit ${editing.broadcast_name}` : 'Edit channel'} description="Names and logos apply everywhere, Plex included. Channel numbers stay as broadcast; to renumber, use a playlist.">
+  {#if editing}
+    <div class="stack">
+      <div class="field">
+        <label class="label" for="channel-name">Name</label>
+        <input id="channel-name" class="input" maxlength="60" placeholder={editing.broadcast_name} bind:value={editName} />
+        <p class="small muted">Leave empty to use the broadcast name, {editing.broadcast_name}.</p>
+      </div>
+
+      <div class="field">
+        <span class="label">Logo</span>
+        <div class="logo-row">
+          <div class="logo-preview">
+            {#if logoSrc(editing)}<img src={logoSrc(editing)} alt={`${editing.name} logo`} />{:else}<span class="muted small">None</span>{/if}
+          </div>
+          <div class="stack-sm">
+            <label class="btn btn-sm">
+              <Icon name="plus" size={15} />Upload…
+              <input class="sr-only" type="file" accept="image/png,image/jpeg,image/webp" onchange={uploadLogo} />
+            </label>
+            {#if editing.logo_url}<button class="btn btn-sm" onclick={removeLogo}><Icon name="trash" size={15} />Remove upload</button>{/if}
+          </div>
+        </div>
+        <p class="small muted">PNG, JPEG or WebP, up to 512 KB. Without an upload, DVBZig looks for a picon named after the channel (for example <span class="mono">bbctwohd.png</span>) in the <span class="mono">picons</span> folder of its data directory.</p>
+      </div>
+
+      <div class="field">
+        <span class="label">If this channel can't be tuned</span>
+        {#if editing.copies.length}
+          <p class="small muted">DVBZig first tries the same channel from your other transmitters:</p>
+          <ul class="fallbacks">
+            {#each editing.copies as id (id)}
+              {@const copy = byId.get(id)}
+              {#if copy}<li><span class="grow">{copy.name} <span class="muted small">from {siteOf(copy)}</span></span><Badge>Automatic</Badge></li>{/if}
+            {/each}
+          </ul>
+        {/if}
+        {#if editFallbacks.length}
+          <p class="small muted">{editing.copies.length ? 'Then' : 'It tries'} these, in order:</p>
+          <ul class="fallbacks">
+            {#each editFallbacks as id, index (id)}
+              {@const fallback = byId.get(id)}
+              <li>
+                <span class="grow">{fallback?.name ?? id} {#if fallback}<span class="muted small">{fallback.logical_channel_number ?? '—'} · from {siteOf(fallback)}</span>{/if}</span>
+                <button class="btn btn-sm btn-icon" aria-label="Move up" disabled={index === 0} onclick={() => moveFallback(index, -1)}><Icon name="chevron-up" size={15} /></button>
+                <button class="btn btn-sm btn-icon" aria-label="Move down" disabled={index === editFallbacks.length - 1} onclick={() => moveFallback(index, 1)}><Icon name="chevron-down" size={15} /></button>
+                <button class="btn btn-sm btn-icon" aria-label="Remove" onclick={() => (editFallbacks = editFallbacks.filter((item) => item !== id))}><Icon name="x" size={15} /></button>
+              </li>
+            {/each}
+          </ul>
+        {:else if !editing.copies.length}
+          <p class="small muted">Nothing yet: if every tuner is busy or the signal fails, the viewer gets an error.</p>
+        {/if}
+        {#if counterpart && editFallbacks.length < 8}
+          <button class="btn btn-sm" onclick={() => (editFallbacks = [...editFallbacks, counterpart.id])}><Icon name="plus" size={15} />Add {counterpart.name} ({isHd(counterpart.service_type) ? 'HD' : 'SD'})</button>
+        {/if}
+        {#if editFallbacks.length < 8}
+          <div class="row-tight add-row">
+            <select class="input" bind:value={addChoice} aria-label="Add a fallback">
+              <option value="">Add another channel…</option>
+              {#each fallbackOptions as option (option.id)}
+                <option value={option.id}>{option.logical_channel_number ?? '—'} {option.name} · {siteOf(option)}</option>
+              {/each}
+            </select>
+            <button class="btn btn-sm" disabled={!addChoice} onclick={() => { editFallbacks = [...editFallbacks, addChoice]; addChoice = ''; }}>Add</button>
+          </div>
+        {/if}
+        <p class="small muted">Another region's version counts as a different channel, so it is only used if you add it here.</p>
+      </div>
+    </div>
+  {/if}
+  {#snippet footer()}
+    <button class="btn" onclick={() => (editOpen = false)}>Cancel</button>
+    <button class="btn btn-primary" disabled={saving} onclick={saveEdit}>Save</button>
+  {/snippet}
+</Dialog>
+
 <style>
+  .logo {
+    width: 28px;
+    height: 20px;
+    object-fit: contain;
+  }
+  .logo-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .logo-preview {
+    width: 96px;
+    height: 64px;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-2, var(--surface));
+  }
+  .logo-preview img {
+    max-width: 88px;
+    max-height: 56px;
+    object-fit: contain;
+  }
+  .fallbacks {
+    list-style: none;
+    margin: 0 0 var(--space-2);
+    padding: 0;
+    display: grid;
+    gap: var(--space-1, 4px);
+  }
+  .fallbacks li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 6px var(--space-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .grow {
+    flex: 1;
+    min-width: 0;
+  }
+  .add-row {
+    margin-top: var(--space-2);
+  }
+  .add-row select {
+    flex: 1;
+  }
+  .link-button {
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+  .link-button:hover strong {
+    text-decoration: underline;
+  }
   .toolbar {
     display: flex;
     align-items: center;

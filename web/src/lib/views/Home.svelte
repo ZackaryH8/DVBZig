@@ -100,6 +100,7 @@
             <li>
               <div class="grow">
                 <div class="row-tight"><strong>{stream.channel_name}</strong>{#if stream.continuity_errors > 50}<Badge tone="warning" title="Packets were lost before reaching this viewer, usually because of a weak signal">Breaking up</Badge>{/if}</div>
+                {#if stream.served_by}<div class="small muted" title="The channel could not be tuned directly, so DVBZig used a stand-in">Via {stream.served_by}</div>{/if}
                 <div class="small muted">{clientName(stream.user_agent)} on <span class="mono">{stream.client_ip.replace(/:\d+$/, '')}</span> · Tuner {stream.adapter_index + 1}</div>
               </div>
               <div class="numbers small muted tabular">

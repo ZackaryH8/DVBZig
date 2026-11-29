@@ -135,6 +135,16 @@ export interface KnownChannel {
   broadcast_visible: boolean;
   /** An administrator left this service out of the exported lineups. */
   is_hidden: boolean;
+  /** The broadcaster's name; `name` is the published one. */
+  broadcast_name: string;
+  /** `name` is an administrator's override. */
+  has_display_name: boolean;
+  /** Where this channel's logo is served, or null when it has none. */
+  logo_url: string | null;
+  /** Services tried, in order, when this one cannot be tuned. */
+  alternates: string[];
+  /** The same service from other transmitters, found automatically. */
+  copies: string[];
 }
 
 /// One published channel number, exactly as an external client resolves it.
@@ -382,6 +392,8 @@ export interface LiveStreamSession {
   frontend_index: number;
   channel_id: string;
   channel_name: string;
+  /** Set when failover served another service than the one asked for. */
+  served_by: string | null;
   client_ip: string;
   user_agent: string;
   started_uptime_seconds: number;
@@ -483,6 +495,8 @@ export interface RestoreResult {
   playlist_channels_skipped: number;
   channels: number | null;
   channels_skipped: number;
+  channel_alternates: number | null;
+  channel_alternates_skipped: number;
   device_id_changed: boolean;
 }
 
@@ -496,6 +510,12 @@ export const api = {
   bootstrapStatus: () => request<{ bootstrap_pending: boolean }>(`${V1}/auth/bootstrap-status`),
   hideChannel: (channelId: string) => request<{ ok: boolean }>(`${V1}/channels/${encodeURIComponent(channelId)}/hidden`, { method: 'PUT' }),
   unhideChannel: (channelId: string) => request<{ ok: boolean }>(`${V1}/channels/${encodeURIComponent(channelId)}/hidden`, { method: 'DELETE' }),
+  renameChannel: (channelId: string, name: string) => request<{ ok: boolean }>(`${V1}/channels/${encodeURIComponent(channelId)}/name`, { method: 'PUT', body: JSON.stringify({ name }) }),
+  resetChannelName: (channelId: string) => request<{ ok: boolean }>(`${V1}/channels/${encodeURIComponent(channelId)}/name`, { method: 'DELETE' }),
+  uploadChannelLogo: (channelId: string, image: Blob) =>
+    request<{ ok: boolean; format: string }>(`${V1}/channels/${encodeURIComponent(channelId)}/logo`, { method: 'PUT', body: image, headers: { 'Content-Type': image.type || 'application/octet-stream' } }),
+  removeChannelLogo: (channelId: string) => request<{ ok: boolean }>(`${V1}/channels/${encodeURIComponent(channelId)}/logo`, { method: 'DELETE' }),
+  setChannelAlternates: (channelId: string, ids: string[]) => request<{ ok: boolean }>(`${V1}/channels/${encodeURIComponent(channelId)}/alternates`, { method: 'PUT', body: JSON.stringify({ ids }) }),
   setUserDisabled: (username: string, disabled: boolean) => request<{ users: ManagedUser[] }>(`${V1}/users/${encodeURIComponent(username)}/${disabled ? 'disable' : 'enable'}`, { method: 'POST' }),
   settings: () => request<AppSettings>(`${V1}/settings`),
   updateSettings: (settings: SettingsUpdate) => request<AppSettings>(`${V1}/settings`, { method: 'PUT', body: JSON.stringify(settings) }),
