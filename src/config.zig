@@ -3,7 +3,7 @@ const std = @import("std");
 const log = std.log.scoped(.config);
 const cidr = @import("cidr.zig");
 
-pub const version = "0.2.0";
+pub const version = "0.3.0";
 
 pub const Settings = struct {
     /// Deployment-time seed for `app_settings.instance_name`, not a live
