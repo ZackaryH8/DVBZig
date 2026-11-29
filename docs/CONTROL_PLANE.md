@@ -74,6 +74,18 @@ unresolved operator intent instead of silently deleting it.
   in that history. It queues PAT, PMT and every packet of the service from
   that key frame before live packets. A viewer joining a running MUX gets a
   decodable picture in milliseconds instead of waiting for the next key frame.
+- **Failover at tune time.** `stream_session.openById` asks
+  `src/alternates.zig` for an ordered list of at most four services and tries
+  each in turn until one attaches. First come identical copies of the service
+  from other transmitters (same original network id, service id, broadcast
+  name and type). A copy whose multiplex is already being served goes ahead of
+  the requested service, because joining it costs no tuner. After the copies
+  come the operator's fallbacks (`channel_alternates`) in their stored order.
+  Regional variants have different service ids, so they are never copies; one
+  is only tried if the operator lists it. Each multiplex is tried once. Plex
+  gets 805 if any attempt failed for want of a tuner, otherwise 806. Failover
+  happens only when a stream starts; a stream that loses signal afterwards is
+  not moved, because the client would see the PIDs and PMT change under it.
 - **Per-client routing.** Each client's queue receives only its own service's
   PIDs, so its few-megabyte queue holds seconds of that service rather than
   fractions of a second of the whole multiplex.

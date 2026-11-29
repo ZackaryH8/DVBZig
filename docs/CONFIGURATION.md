@@ -186,6 +186,21 @@ missing, and must be writable by the user DVBZig runs as. DVBZig checks this
 at startup and prints the exact `chown` to run if it isn't. In Docker, leave
 it alone and set `DVBZIG_DATA_PATH` instead.
 
+Two folders inside it hold channel logos:
+
+- `logos/`: logos uploaded in the console (Channels → Edit channel), one per
+  channel, named after the channel id. DVBZig manages this folder.
+- `picons/`: create it and fill it yourself with picon-style images. A
+  channel without an uploaded logo uses the file named after its name, folded
+  to lowercase letters and digits, with `&` as `and` and `+` as `plus`.
+  For example `BBC TWO HD` uses `bbctwohd.png` and `E4+1` uses `e4plus1.png`.
+  The custom name is tried first, then the broadcast name. PNG, WebP and JPEG
+  (`.png`, `.webp`, `.jpg`) work; SVG doesn't.
+
+Logos are served at `/logos/<channel id>` to trusted networks and linked from
+the M3U (`tvg-logo`) and XMLTV (`<icon>`) exports, so Plex and IPTV players
+pick them up. An upload can be at most 512 KB.
+
 ### `DVBZIG_WEB_DIR`
 
 Default `/usr/share/dvbzig/web`. Folder with the built web console
@@ -260,4 +275,5 @@ These aren't environment variables. Change them in the web console:
 | Settings → Users / Your account | Accounts, passwords, signing out other devices |
 | Settings → About | Version and a copyable diagnostic report for bug reports |
 | Channels | Hide channels, pick a regional variant where two share a number, build playlists |
+| Channels → Edit channel | A custom name and logo (used everywhere, Plex included), and fallback channels to try when this one can't be tuned |
 | Tuners | Keep a multiplex permanently tuned ("keep ready") |

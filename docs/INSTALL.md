@@ -232,7 +232,10 @@ first if you want to be able to go back.
 
 **Settings → Backup & restore** downloads your configuration as one JSON
 file: the server name, transmitter plan, guide schedule, Plex device ID,
-playlists, and which channels you hid. DVBZig doesn't need stopping for this.
+playlists, which channels you hid or renamed, and the fallbacks you set for
+when a channel can't be tuned. Uploaded channel logos aren't in it: they're
+files in the data folder's `logos/` folder (see below). DVBZig doesn't need
+stopping for this.
 Tick "Include user accounts" to add the accounts. The file then holds their
 password hashes, so keep it private.
 
@@ -246,8 +249,8 @@ again. The same thing is available to scripts as `GET /api/v1/backup` and
 
 ### Everything, from the data folder
 
-Everything DVBZig knows (channels, guide, users, settings) is in the data
-folder (`./data` unless you changed `DVBZIG_DATA_PATH`). To back it up
+Everything DVBZig knows (channels, guide, users, settings, uploaded logos
+and picons) is in the data folder (`./data` unless you changed `DVBZIG_DATA_PATH`). To back it up
 safely, stop DVBZig first, so the database files are consistent:
 
 ```sh

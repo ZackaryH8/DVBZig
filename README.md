@@ -16,9 +16,11 @@ Jellyfin, Emby and other IPTV apps can use its M3U playlist and XMLTV guide.
   viewer starts from the latest key frame instead of a blank screen.
 - **Shares tuners well.** Every channel on a multiplex can be watched at
   once from one tuner, and you can keep favourite multiplexes permanently
-  tuned.
+  tuned. If a channel can't be tuned, DVBZig tries the same channel from your
+  other transmitter, then any fallbacks you chose.
 - **A web console** for everything else: what's on, who's watching, tuner
-  signal, hiding channels, regional variants, playlists, users. Works on a
+  signal, hiding and renaming channels, logos, regional variants, playlists,
+  users. Works on a
   phone, in light or dark mode.
 - **A living-room TV interface** at `/tv/` for a remote control.
 
