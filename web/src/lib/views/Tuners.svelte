@@ -140,10 +140,8 @@
           <dl class="facts">
             <dt>Receiving</dt>
             <dd>{#if frontend.mux}{frontend.mux.name || 'Multiplex'} <span class="muted">· {mhz(frontend.mux.frequency_hz)} · {frontend.mux.delivery_system}</span>{:else}<span class="muted">Nothing</span>{/if}</dd>
-            {#if watched.length}
-              <dt>Watching</dt>
-              <dd>{watched.map((service) => `${service.name}${service.active_clients > 1 ? ` (${service.active_clients})` : ''}`).join(', ')}</dd>
-            {/if}
+            <dt>Watching</dt>
+            <dd>{#if watched.length}{watched.map((service) => `${service.name}${service.active_clients > 1 ? ` (${service.active_clients})` : ''}`).join(', ')}{:else}<span class="muted">Nobody</span>{/if}</dd>
           </dl>
           <div class="signal">
             <span class="muted small">Signal</span>
@@ -302,7 +300,15 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
     gap: var(--space-4);
-    align-items: start;
+    align-items: stretch;
+  }
+  /* Every tuner card is the same height whatever it holds; the footer sits at the bottom. */
+  .tuner {
+    display: flex;
+    flex-direction: column;
+  }
+  .tuner > .card-body {
+    flex: 1;
   }
   @media (max-width: 460px) {
     .tuner-grid {
