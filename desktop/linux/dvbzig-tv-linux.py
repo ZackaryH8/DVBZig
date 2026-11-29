@@ -25,6 +25,9 @@ def dependencies() -> tuple[Any, Any, Any, Any]:
     try:
         import gi
 
+        # Pin Gdk too: on a system with GTK 4 installed, an unpinned Gdk
+        # import picks 4.0 and then clashes with Gtk 3.0.
+        gi.require_version("Gdk", "3.0")
         gi.require_version("Gtk", "3.0")
         gi.require_version("Gst", "1.0")
         try:

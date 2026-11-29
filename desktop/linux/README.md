@@ -46,6 +46,11 @@ the paired DVBZig origin. It must not proxy, remux, or transcode the DVBZig
 stream. Install its listed GTK/WebKit/GStreamer dependencies, then run it
 yourself with `python3 desktop/linux/dvbzig-tv-linux.py --url http://HOST:6565/tv/`.
 
+To try UI changes with the real player before they are in a release, run
+`desktop/linux/run-dev.sh`. It starts the TV dev server from `web/` (port
+5174, proxying to `DVBZIG`, default `http://127.0.0.1:6565`) and opens this
+host in a window pointed at it; add `--fullscreen` for a TV-like run.
+
 `setVideoRect` is active in the Linux host, not just a compatibility stub.
 The host puts `gtksink` in a GTK fixed layer behind WebKit and moves/resizes it
 using the supplied CSS-pixel rectangle. It clips a rectangle to the current
