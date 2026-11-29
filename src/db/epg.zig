@@ -222,7 +222,7 @@ pub fn upsertBroadcastEitEvents(self: Database, events: []const psi.EitEvent) !u
 
 pub fn listGuide(self: Database, channel_id: ?[]const u8, from: []const u8, to: []const u8) ![]EpgProgramme {
     const all_sql =
-        "SELECT p.id, p.source_id, p.channel_id, c.name, c.logical_channel_number, p.event_id, " ++
+        "SELECT p.id, p.source_id, p.channel_id, COALESCE(c.display_name, c.name), c.logical_channel_number, p.event_id, " ++
         "p.start_at, p.end_at, p.title, COALESCE(p.subtitle, ''), COALESCE(p.description, ''), " ++
         "COALESCE(p.categories_json, ''), p.has_subtitles, p.has_audio_description, " ++
         "COALESCE(p.programme_crid, ''), COALESCE(p.series_crid, '') " ++
@@ -236,7 +236,7 @@ pub fn listGuide(self: Database, channel_id: ?[]const u8, from: []const u8, to: 
         "OR (preferred_source.priority = s.priority AND preferred_source.id < s.id))) " ++
         "ORDER BY c.logical_channel_number IS NULL, c.logical_channel_number, c.name, p.start_at LIMIT 2000;";
     const channel_sql =
-        "SELECT p.id, p.source_id, p.channel_id, c.name, c.logical_channel_number, p.event_id, " ++
+        "SELECT p.id, p.source_id, p.channel_id, COALESCE(c.display_name, c.name), c.logical_channel_number, p.event_id, " ++
         "p.start_at, p.end_at, p.title, COALESCE(p.subtitle, ''), COALESCE(p.description, ''), " ++
         "COALESCE(p.categories_json, ''), p.has_subtitles, p.has_audio_description, " ++
         "COALESCE(p.programme_crid, ''), COALESCE(p.series_crid, '') " ++
@@ -270,7 +270,7 @@ pub const CridKind = enum { programme, series };
 /// all channels. Same source-preference rule as `listGuide`.
 pub fn listGuideByCrid(self: Database, kind: CridKind, crid: []const u8, from: []const u8, to: []const u8) ![]EpgProgramme {
     const select =
-        "SELECT p.id, p.source_id, p.channel_id, c.name, c.logical_channel_number, p.event_id, " ++
+        "SELECT p.id, p.source_id, p.channel_id, COALESCE(c.display_name, c.name), c.logical_channel_number, p.event_id, " ++
         "p.start_at, p.end_at, p.title, COALESCE(p.subtitle, ''), COALESCE(p.description, ''), " ++
         "COALESCE(p.categories_json, ''), p.has_subtitles, p.has_audio_description, " ++
         "COALESCE(p.programme_crid, ''), COALESCE(p.series_crid, '') " ++
@@ -306,7 +306,7 @@ pub fn listGuideByCrid(self: Database, kind: CridKind, crid: []const u8, from: [
 /// stretch the document by centuries.
 pub fn exportGuide(self: Database) ![]EpgProgramme {
     const statement = try self.prepare(
-        "SELECT p.id, p.source_id, p.channel_id, c.name, c.logical_channel_number, p.event_id, " ++
+        "SELECT p.id, p.source_id, p.channel_id, COALESCE(c.display_name, c.name), c.logical_channel_number, p.event_id, " ++
             "p.start_at, p.end_at, p.title, COALESCE(p.subtitle, ''), COALESCE(p.description, ''), " ++
             "COALESCE(p.categories_json, ''), p.has_subtitles, p.has_audio_description, " ++
             "COALESCE(p.programme_crid, ''), COALESCE(p.series_crid, '') " ++

@@ -2,8 +2,10 @@
 //!
 //! A backup is one JSON document holding what an operator configured, not
 //! what the tuners found: instance settings, the HDHomeRun device id (so Plex
-//! keeps recognising the DVR), user accounts, playlists, and per-channel
-//! hide/region choices. The channel catalogue and the guide are left out; a
+//! keeps recognising the DVR), user accounts, playlists, per-channel
+//! hide/region choices and names, and the operator's failover fallbacks.
+//! Uploaded logo files are not included: they live in the data directory's
+//! `logos/` folder, which is copied separately if wanted. The channel catalogue and the guide are left out; a
 //! rescan rebuilds them, and channel ids are the stable DVB triple, so the
 //! per-channel parts of a backup still apply after one.
 //!
@@ -101,8 +103,10 @@ const export_sql =
     "FROM (SELECT * FROM playlist_channels WHERE playlist_id = p.id ORDER BY position) AS pc))) " ++
     "FROM (SELECT * FROM playlists ORDER BY position, id) AS p), " ++
     // Only channels the operator changed: a default row restores nothing.
-    "'channels', (SELECT json_group_array(json_object('id', id, 'is_hidden', is_hidden, 'is_preferred_region', is_preferred_region)) " ++
-    "FROM (SELECT * FROM channels WHERE is_hidden != 0 OR is_preferred_region != 0 ORDER BY id))" ++
+    "'channels', (SELECT json_group_array(json_object('id', id, 'is_hidden', is_hidden, 'is_preferred_region', is_preferred_region, 'display_name', display_name)) " ++
+    "FROM (SELECT * FROM channels WHERE is_hidden != 0 OR is_preferred_region != 0 OR display_name IS NOT NULL ORDER BY id)), " ++
+    "'channel_alternates', (SELECT json_group_array(json_object('channel_id', channel_id, 'alternate_id', alternate_id, 'position', position)) " ++
+    "FROM (SELECT * FROM channel_alternates ORDER BY channel_id, position))" ++
     ");";
 
 /// The backup document. `include_users` adds the accounts with their password
@@ -126,6 +130,9 @@ pub const RestoreStats = struct {
     playlist_channels_skipped: u32 = 0,
     channels: ?u32 = null,
     channels_skipped: u32 = 0,
+    channel_alternates: ?u32 = null,
+    /// Fallbacks naming a service this catalogue does not have yet.
+    channel_alternates_skipped: u32 = 0,
 };
 
 /// Checks a restored value the schema cannot: a transmitter key, a device id.
@@ -204,13 +211,26 @@ pub fn restoreBackup(self: Database, document: []const u8, validator: Validator)
         const wanted = try scalar(self, "SELECT json_array_length(?1, '$.channels');", document);
         // The backup lists every channel the operator changed, so anything
         // it does not list goes back to the default.
-        _ = try run(self, "UPDATE channels SET is_hidden = 0, is_preferred_region = 0;", null);
+        _ = try run(self, "UPDATE channels SET is_hidden = 0, is_preferred_region = 0, display_name = NULL;", null);
         const restored = try run(self, "UPDATE channels SET " ++
             "is_hidden = COALESCE(json_extract(e.value, '$.is_hidden'), 0), " ++
-            "is_preferred_region = COALESCE(json_extract(e.value, '$.is_preferred_region'), 0) " ++
+            "is_preferred_region = COALESCE(json_extract(e.value, '$.is_preferred_region'), 0), " ++
+            "display_name = json_extract(e.value, '$.display_name') " ++
             "FROM json_each(?1, '$.channels') AS e WHERE channels.id = json_extract(e.value, '$.id');", document);
         stats.channels = restored;
         stats.channels_skipped = wanted -| restored;
+    }
+
+    if (try sectionIs(self, document, "channel_alternates", "array")) {
+        const wanted = try scalar(self, "SELECT json_array_length(?1, '$.channel_alternates');", document);
+        _ = try run(self, "DELETE FROM channel_alternates;", null);
+        const restored = try run(self, "INSERT OR IGNORE INTO channel_alternates(channel_id, alternate_id, position) " ++
+            "SELECT json_extract(e.value, '$.channel_id'), json_extract(e.value, '$.alternate_id'), json_extract(e.value, '$.position') " ++
+            "FROM json_each(?1, '$.channel_alternates') AS e " ++
+            "WHERE EXISTS (SELECT 1 FROM channels WHERE id = json_extract(e.value, '$.channel_id')) " ++
+            "AND EXISTS (SELECT 1 FROM channels WHERE id = json_extract(e.value, '$.alternate_id'));", document);
+        stats.channel_alternates = restored;
+        stats.channel_alternates_skipped = wanted -| restored;
     }
 
     self.exec("COMMIT;") catch return error.DatabaseError;
@@ -298,7 +318,9 @@ test "a backup restores settings, users, playlists and channel choices onto a fr
     try source.exec("INSERT INTO playlists(id, slug, name, kind) VALUES (7, 'kids', 'Kids', 'manual');");
     try source.exec("INSERT INTO playlist_channels(playlist_id, channel_id, position) SELECT 7, id, 0 FROM channels LIMIT 1;");
     try source.exec("UPDATE app_settings SET default_playlist_id = 7 WHERE id = 1;");
-    try source.exec("UPDATE channels SET is_hidden = 1;");
+    try source.exec("UPDATE channels SET is_hidden = 1, display_name = 'Renamed';");
+    try source.exec("INSERT INTO channel_alternates(channel_id, alternate_id, position) " ++
+        "SELECT a.id, b.id, 0 FROM channels AS a, channels AS b WHERE a.id < b.id LIMIT 1;");
 
     const document = try exportBackup(source, std.testing.allocator, true);
     defer std.testing.allocator.free(document);
@@ -325,6 +347,9 @@ test "a backup restores settings, users, playlists and channel choices onto a fr
     try std.testing.expectEqual(@as(u32, 305419896), try target.hdhomerunDeviceId(1));
     try std.testing.expectEqual(@as(?u32, 7), try target.defaultPlaylistId());
     try std.testing.expectEqual(@as(u32, 1), try scalar(target, "SELECT COUNT(*) FROM channels WHERE is_hidden = 1;", null));
+    try std.testing.expectEqual(@as(u32, 1), try scalar(target, "SELECT COUNT(*) FROM channels WHERE display_name = 'Renamed';", null));
+    try std.testing.expectEqual(try scalar(source, "SELECT COUNT(*) FROM channel_alternates;", null), try scalar(target, "SELECT COUNT(*) FROM channel_alternates;", null));
+    try std.testing.expectEqual(@as(u32, 0), stats.channel_alternates_skipped);
     try std.testing.expectEqual(@as(u32, 1), try scalar(target, "SELECT COUNT(*) FROM playlist_channels WHERE playlist_id = 7;", null));
 }
 

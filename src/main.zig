@@ -79,6 +79,7 @@ fn checkDataDir(io: std.Io, data_dir: []const u8) !void {
 // parts, so listing the namespaces here reaches every test in the tree. A new
 // file is registered in the test block of the directory's namespace file.
 test {
+    _ = @import("alternates.zig");
     _ = @import("auth.zig");
     _ = @import("cidr.zig");
     _ = @import("config.zig");
@@ -88,6 +89,7 @@ test {
     _ = @import("hdhomerun.zig");
     _ = @import("http.zig");
     _ = @import("lineup.zig");
+    _ = @import("logos.zig");
     _ = @import("log.zig");
     _ = @import("metrics.zig");
     _ = @import("playlists.zig");

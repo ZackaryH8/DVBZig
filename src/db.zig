@@ -35,6 +35,7 @@ pub const PlaylistMember = playlists.PlaylistMember;
 pub const PlaylistInput = playlists.PlaylistInput;
 pub const Playlist = playlists.Playlist;
 pub const StreamChannel = catalogue.StreamChannel;
+pub const ChannelAlternate = catalogue.ChannelAlternate;
 pub const DeliverySystem = catalogue.DeliverySystem;
 pub const CatalogueCounts = catalogue.CatalogueCounts;
 pub const SignalSampleInput = tuners.SignalSampleInput;

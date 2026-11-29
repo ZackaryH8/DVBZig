@@ -8,6 +8,7 @@ const App = app_module.App;
 const scan = @import("../../control/scan.zig");
 const reply = @import("../response.zig");
 const trusted_network = @import("../trusted_network.zig");
+const logos = @import("../../logos.zig");
 
 /// Playlist and guide exports for players that are not HDHomeRun clients.
 ///
@@ -98,7 +99,12 @@ fn dupeChannel(arena: std.mem.Allocator, channel: db.KnownChannel) !db.KnownChan
     copy.transmitter_site = try arena.dupe(u8, channel.transmitter_site);
     copy.delivery_system = try arena.dupe(u8, channel.delivery_system);
     copy.last_seen_at = try arena.dupe(u8, channel.last_seen_at);
+    copy.broadcast_name = try arena.dupe(u8, channel.broadcast_name);
     return copy;
+}
+
+fn hasLogo(app: *App, channel: db.KnownChannel) bool {
+    return logos.locate(app.io, app.settings.data_dir, channel.id, &.{ channel.name, channel.broadcast_name }) != null;
 }
 
 fn defaultPlaylist(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
@@ -130,7 +136,11 @@ fn playlistFile(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
     };
     switch (format) {
         .m3u => try sendM3u(app, req, res, resolved),
-        .xml => reply.text(res, 200, "application/xml; charset=utf-8", try buildXmltv(app, res.arena, resolved.published)),
+        .xml => {
+            var url_buffer: [256]u8 = undefined;
+            const base = try baseUrl(app, req, &url_buffer);
+            reply.text(res, 200, "application/xml; charset=utf-8", try buildXmltv(app, res.arena, resolved.published, base));
+        },
     }
 }
 
@@ -170,6 +180,7 @@ fn sendM3u(app: *App, req: *httpz.Request, res: *httpz.Response, resolved: Resol
         try writer.print("#EXTINF:-1 tvg-id=\"{s}\" tvg-chno=\"{d}\" tvg-name=\"{s}\" channel-id=\"{s}\" group-title=\"{s}\"", .{
             item.channel.id, item.number, name, item.channel.id, group,
         });
+        if (hasLogo(app, item.channel)) try writer.print(" tvg-logo=\"{s}/logos/{s}\"", .{ base, item.channel.id });
         if (lineup.isRadio(item.channel.service_type)) try writer.writeAll(" radio=\"true\"");
         try writer.print(",{s}\n", .{name});
         // The default playlist's numbers are the ones `/auto/vN` tunes, which
@@ -208,10 +219,13 @@ fn xmltv(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
     if (!trusted_network.allows(app, req)) return deny(app, req, res);
     app.noteMediaRequest(req, "xmltv.xml");
     const now_ms = std.Io.Clock.awake.now(app.io).toMilliseconds();
+    var url_buffer: [256]u8 = undefined;
+    const base = try baseUrl(app, req, &url_buffer);
     {
         app.xmltv_cache.mutex.lockUncancelable(app.io);
         defer app.xmltv_cache.mutex.unlock(app.io);
-        if (app.xmltv_cache.body) |body| if (now_ms - app.xmltv_cache.built_at_ms < xmltv_cache_ms) {
+        const same_base = std.mem.eql(u8, app.xmltv_cache.base[0..app.xmltv_cache.base_len], base);
+        if (app.xmltv_cache.body) |body| if (same_base and now_ms - app.xmltv_cache.built_at_ms < xmltv_cache_ms) {
             // Copied: the cached buffer can be replaced by another request
             // while this response is still being written.
             reply.text(res, 200, "application/xml; charset=utf-8", try res.arena.dupe(u8, body));
@@ -219,7 +233,7 @@ fn xmltv(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
         };
     }
     const resolved = (try resolve(app, res.arena, null)).?;
-    const document = try buildXmltv(app, res.arena, resolved.published);
+    const document = try buildXmltv(app, res.arena, resolved.published, base);
     {
         app.xmltv_cache.mutex.lockUncancelable(app.io);
         defer app.xmltv_cache.mutex.unlock(app.io);
@@ -227,6 +241,8 @@ fn xmltv(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
             if (app.xmltv_cache.body) |old| app.allocator.free(old);
             app.xmltv_cache.body = copy;
             app.xmltv_cache.built_at_ms = now_ms;
+            @memcpy(app.xmltv_cache.base[0..base.len], base);
+            app.xmltv_cache.base_len = base.len;
         } else |_| {}
     }
     reply.text(res, 200, "application/xml; charset=utf-8", document);
@@ -239,7 +255,7 @@ pub fn invalidateGuide(app: *App) void {
     app.xmltv_cache.built_at_ms = 0;
 }
 
-fn buildXmltv(app: *App, arena: std.mem.Allocator, published: playlists.Published) ![]const u8 {
+fn buildXmltv(app: *App, arena: std.mem.Allocator, published: playlists.Published, base: []const u8) ![]const u8 {
     var published_ids = std.StringHashMap(void).init(arena);
     for (published.items) |item| try published_ids.put(item.channel.id, {});
     const media = app.acquireMediaDb();
@@ -258,7 +274,13 @@ fn buildXmltv(app: *App, arena: std.mem.Allocator, published: playlists.Publishe
         try writeXml(writer, item.channel.id);
         try writer.writeAll("\">\n    <display-name>");
         try writeXml(writer, item.channel.name);
-        try writer.print("</display-name>\n    <lcn>{d}</lcn>\n  </channel>\n", .{item.number});
+        try writer.print("</display-name>\n    <lcn>{d}</lcn>\n", .{item.number});
+        if (hasLogo(app, item.channel)) {
+            try writer.writeAll("    <icon src=\"");
+            try writeXml(writer, base);
+            try writer.print("/logos/{s}\"/>\n", .{item.channel.id});
+        }
+        try writer.writeAll("  </channel>\n");
     }
     for (programmes) |programme| {
         // Only publish schedules for channels the lineup actually carries, so

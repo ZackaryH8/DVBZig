@@ -109,6 +109,10 @@ const XmltvCache = struct {
     mutex: std.Io.Mutex = .init,
     body: ?[]u8 = null,
     built_at_ms: i64 = 0,
+    /// The base URL the cached guide's logo links were written against. A
+    /// client reaching DVBZig by another host name gets a fresh build.
+    base: [256]u8 = undefined,
+    base_len: usize = 0,
 };
 
 /// Long-lived application state shared by route handlers.

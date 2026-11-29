@@ -27,6 +27,8 @@ fn list(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
         try render.writeString(writer, item.channelId());
         try writer.writeAll(",\"channel_name\":");
         try render.writeString(writer, item.channelName());
+        try writer.writeAll(",\"served_by\":");
+        if (item.servedBy().len > 0) try render.writeString(writer, item.servedBy()) else try writer.writeAll("null");
         try writer.writeAll(",\"client_ip\":");
         try render.writeString(writer, item.clientIp());
         try writer.writeAll(",\"user_agent\":");

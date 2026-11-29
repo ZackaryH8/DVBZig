@@ -9,6 +9,29 @@ const streams = @import("../control/streams.zig");
 const mux_stream = @import("../control/mux_stream.zig");
 const trusted_network = @import("trusted_network.zig");
 const logging = @import("../log.zig");
+const alternates = @import("../alternates.zig");
+const scan = @import("../control/scan.zig");
+
+/// One service failover may try: resolved while the media connection is
+/// held, attached after it is released.
+const Attempt = struct {
+    channel: @import("../db.zig").StreamChannel,
+    target: dvb.ScanTarget,
+    kind: alternates.Kind,
+    /// The transmitter, or the multiplex name when no site is recorded.
+    site: Text(48),
+};
+
+/// `alternates.Served` over the live hubs.
+const ServedHubs = struct {
+    hubs: *mux_stream.Manager,
+
+    fn isServing(context: *anyopaque, frequency_hz: u32, delivery_system: []const u8) bool {
+        const self: *ServedHubs = @ptrCast(@alignCast(context));
+        const system = if (std.mem.eql(u8, delivery_system, "DVB-T2")) dvb.sys_dvbt2 else dvb.sys_dvbt;
+        return self.hubs.isServing(frequency_hz, system);
+    }
+};
 
 /// Owns the whole live-stream handover: reserving the MUX and session slot,
 /// committing the HTTP response, and handing the socket to a detached worker.
@@ -63,58 +86,118 @@ pub fn openById(app: *App, req: *httpz.Request, res: *httpz.Response, channel_id
         return;
     };
     app.noteMediaRequest(req, "stream");
-    // The connection is only needed to resolve the channel; release it before
-    // the stream starts so a long viewing session never holds it.
-    const resolved = blk: {
+    // Resolve the channel and the stand-ins failover may use (see
+    // `alternates.zig`). The connection is only needed for that; release it
+    // before the stream starts so a long viewing session never holds it.
+    var attempts: [alternates.max_attempts]Attempt = undefined;
+    var attempt_count: usize = 0;
+    defer for (attempts[0..attempt_count]) |attempt| attempt.channel.deinit(app.allocator);
+    var requested_name: Text(96) = .{};
+    {
         const media = app.acquireMediaDb();
         defer media.release();
-        const channel = media.db.streamChannel(channel_id) catch |err| switch (err) {
-            error.InvalidState => {
-                reply.json(res, 409, "{\"error\":\"channel is missing live-stream metadata\"}");
-                return;
-            },
-            else => return err,
-        } orelse {
+        const catalogue = try media.db.listChannels();
+        defer {
+            for (catalogue) |entry| entry.deinit(app.allocator);
+            app.allocator.free(catalogue);
+        }
+        const requested = for (catalogue) |entry| {
+            if (std.mem.eql(u8, entry.id, channel_id)) break entry;
+        } else {
             log.info("refused a stream of unknown channel {s} for {f}; the client's channel list may be out of date", .{ channel_id, req.address });
             tunerError(res, 404, "801 Unknown Channel", "{\"error\":\"channel was not found\"}");
             return;
         };
-        const delivery_system = switch (channel.delivery_system) {
-            .dvbt => dvb.sys_dvbt,
-            .dvbt2 => dvb.sys_dvbt2,
-        };
-        const target = App.targetIn(media.db, channel.frequency_hz, dvb.deliverySystemName(delivery_system)) catch {
-            channel.deinit(app.allocator);
+        requested_name = .init(requested.name);
+        const plan = scan.selectedPlan(media.db) catch {
             reply.json(res, 500, "{\"error\":\"unable to load the configured transmitter plan\"}");
             return;
-        } orelse {
-            log.warn("refused \"{s}\" for {f}: {f} is not in the selected transmitter plan", .{ channel.name, req.address, logging.mhz(channel.frequency_hz) });
-            channel.deinit(app.allocator);
-            tunerError(res, 409, "801 Unknown Channel", "{\"error\":\"channel is outside the configured transmitter plan; select its transmitter or relay and rescan\"}");
-            return;
         };
-        break :blk .{ .channel = channel, .target = target };
-    };
-    const channel = resolved.channel;
-    defer channel.deinit(app.allocator);
+        const stored = try media.db.alternatesOf(channel_id);
+        defer {
+            for (stored) |item| item.deinit(app.allocator);
+            app.allocator.free(stored);
+        }
+        var fallback_ids: [16][]const u8 = undefined;
+        const fallback_count = @min(stored.len, fallback_ids.len);
+        for (stored[0..fallback_count], fallback_ids[0..fallback_count]) |item, *id| id.* = item.alternate_id;
+        var served: ServedHubs = .{ .hubs = &app.mux_streams };
+        const list = try alternates.candidates(app.allocator, catalogue, &plan, channel_id, fallback_ids[0..fallback_count], .{ .context = &served, .isServing = ServedHubs.isServing });
+        defer app.allocator.free(list);
+        for (list) |candidate| {
+            const channel = media.db.streamChannel(candidate.channel.id) catch |err| switch (err) {
+                // A service whose PMT was never captured cannot be filtered.
+                error.InvalidState => continue,
+                else => return err,
+            } orelse continue;
+            const delivery_system = switch (channel.delivery_system) {
+                .dvbt => dvb.sys_dvbt,
+                .dvbt2 => dvb.sys_dvbt2,
+            };
+            const target = for (plan.slice()) |target| {
+                if (target.frequency_hz == channel.frequency_hz and target.delivery_system == delivery_system) break target;
+            } else {
+                channel.deinit(app.allocator);
+                continue;
+            };
+            const site = if (candidate.channel.transmitter_site.len > 0) candidate.channel.transmitter_site else candidate.channel.multiplex_name;
+            attempts[attempt_count] = .{ .channel = channel, .target = target, .kind = candidate.kind, .site = .init(site) };
+            attempt_count += 1;
+        }
+        if (attempt_count == 0) {
+            if (requested.is_stale) {
+                log.warn("refused \"{s}\" for {f}: the last scan of its multiplex no longer found it", .{ requested.name, req.address });
+                tunerError(res, 409, "801 Unknown Channel", "{\"error\":\"channel is no longer broadcast on its multiplex; rescan\"}");
+            } else if (!alternates.streamable(requested, &plan)) {
+                log.warn("refused \"{s}\" for {f}: {f} is not in the selected transmitter plan", .{ requested.name, req.address, logging.mhz(requested.frequency_hz) });
+                tunerError(res, 409, "801 Unknown Channel", "{\"error\":\"channel is outside the configured transmitter plan; select its transmitter or relay and rescan\"}");
+            } else {
+                reply.json(res, 409, "{\"error\":\"channel is missing live-stream metadata\"}");
+            }
+            return;
+        }
+    }
     // The control plane chooses the existing warm/serving MUX first, then an
-    // idle frontend, reclaiming a lingering one if it has to.
-    const client = app.muxes.attachService(&app.mux_streams, resolved.target, channel.pmt_pid) catch |err| {
-        log.warn("could not start \"{s}\" for {f} ({f}): {s}", .{
-            channel.name,
-            req.address,
-            logging.mhz(channel.frequency_hz),
-            if (err == error.TuneFailed) "the tuner did not lock; check the aerial and signal" else @errorName(err),
-        });
-        if (err == error.TuneFailed) {
-            app.noteStreamFailure(false);
-            tunerError(res, 503, "806 Tune Failed", "{\"error\":\"the tuner could not lock this multiplex; check the aerial and signal\"}");
-        } else {
-            app.noteStreamFailure(true);
+    // idle frontend, reclaiming a lingering one if it has to. Each stand-in is
+    // tried in turn when it cannot.
+    var contention = false;
+    var chosen: ?usize = null;
+    var client: mux_stream.ClientHandle = undefined;
+    for (attempts[0..attempt_count], 0..) |attempt, index| {
+        if (app.muxes.attachService(&app.mux_streams, attempt.target, attempt.channel.pmt_pid)) |handle| {
+            client = handle;
+            chosen = index;
+            break;
+        } else |err| {
+            if (err != error.TuneFailed) contention = true;
+            const more = index + 1 < attempt_count;
+            log.warn("could not start \"{s}\" from {s} for {f} ({f}): {s}{s}", .{
+                attempt.channel.name,
+                attempt.site.slice(),
+                req.address,
+                logging.mhz(attempt.channel.frequency_hz),
+                if (err == error.TuneFailed) "the tuner did not lock; check the aerial and signal" else @errorName(err),
+                if (more) "; trying the next stand-in" else "",
+            });
+        }
+    }
+    const served_index = chosen orelse {
+        app.noteStreamFailure(contention);
+        if (contention) {
             tunerError(res, 503, "805 All Tuners In Use", "{\"error\":\"no available DVB frontend could serve this multiplex\"}");
+        } else {
+            tunerError(res, 503, "806 Tune Failed", "{\"error\":\"the tuner could not lock this multiplex; check the aerial and signal\"}");
         }
         return;
     };
+    const served = attempts[served_index];
+    const channel = served.channel;
+    var served_by: Text(96) = .{};
+    if (served.kind != .requested) {
+        var served_by_buffer: [192]u8 = undefined;
+        served_by = .init(std.fmt.bufPrint(&served_by_buffer, "{s} from {s}", .{ channel.name, served.site.slice() }) catch channel.name);
+        log.info("\"{s}\" for {f} is served by {s}, a {s}", .{ requested_name.slice(), req.address, served_by.slice(), if (served.kind == .copy) "copy on another transmitter" else "fallback" });
+    }
     // Every stream resource must be reserved before the response is committed.
     // Once `disown` runs the response can no longer report an error: writing a
     // header afterwards trips httpz's `written == false` assertion, and nothing
@@ -126,18 +209,19 @@ pub fn openById(app: *App, req: *httpz.Request, res: *httpz.Response, channel_id
         client.adapter_index,
         client.frontend_index,
         channel_id,
-        channel.name,
+        requested_name.slice(),
         client_ip,
         req.header("user-agent") orelse "Unknown client",
         app.telemetry.snapshot(app.io).uptime_seconds,
     ) orelse {
-        log.warn("could not start \"{s}\" for {f}: every stream session slot is in use", .{ channel.name, req.address });
+        log.warn("could not start \"{s}\" for {f}: every stream session slot is in use", .{ requested_name.slice(), req.address });
         app.mux_streams.leave(client);
         app.noteStreamFailure(true);
         tunerError(res, 503, "805 All Tuners In Use", "{\"error\":\"stream session capacity reached\"}");
         return;
     };
     errdefer app.streams.finish(stream_handle);
+    if (served_by.len > 0) app.streams.noteServedBy(stream_handle, served_by.slice());
 
     try res.conn.blockingMode();
     // HTTP/1.0 clients cannot receive chunked framing; they get the body
@@ -155,7 +239,7 @@ pub fn openById(app: *App, req: *httpz.Request, res: *httpz.Response, channel_id
         .chunked = chunked,
         .started_ms = started_ms,
     };
-    worker.label = .init(channel.name);
+    worker.label = .init(requested_name.slice());
     worker.client_ip = .init(client_ip);
     worker.user_agent = .init(req.header("user-agent") orelse "unknown client");
     worker.frequency_hz = channel.frequency_hz;

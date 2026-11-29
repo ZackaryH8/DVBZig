@@ -19,6 +19,10 @@ pub const Registry = struct {
         channel_id_len: u8 = 0,
         channel_name: [96]u8 = @splat(0),
         channel_name_len: u8 = 0,
+        /// Set when failover served a different service than the one asked
+        /// for: which service, and from which transmitter.
+        served_by: [96]u8 = @splat(0),
+        served_by_len: u8 = 0,
         client_ip: [64]u8 = @splat(0),
         client_ip_len: u8 = 0,
         user_agent: [256]u8 = @splat(0),
@@ -39,6 +43,10 @@ pub const Registry = struct {
 
         pub fn channelName(self: *const Session) []const u8 {
             return self.channel_name[0..self.channel_name_len];
+        }
+
+        pub fn servedBy(self: *const Session) []const u8 {
+            return self.served_by[0..self.served_by_len];
         }
 
         pub fn clientIp(self: *const Session) []const u8 {
@@ -69,6 +77,13 @@ pub const Registry = struct {
         session.user_agent_len = agent_len;
         self.active[index] = session;
         return @intCast(index);
+    }
+
+    pub fn noteServedBy(self: *Registry, handle: u16, served_by: []const u8) void {
+        if (handle >= max_streams) return;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.active[handle]) |*session| copyText(&session.served_by, &session.served_by_len, served_by);
     }
 
     pub fn finish(self: *Registry, handle: u16) void {

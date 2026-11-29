@@ -150,6 +150,20 @@ pub const Manager = struct {
         }
     }
 
+    /// Whether a running hub would take a new client on this multiplex now.
+    /// Read-only: it claims nothing, so the answer can be stale by the time a
+    /// caller acts on it. Used only to prefer a multiplex that is already
+    /// tuned; `join` still decides.
+    pub fn isServing(self: *Manager, frequency_hz: u32, delivery_system: u8) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (&self.hubs) |*hub| {
+            if (hub.frequency_hz != frequency_hz or hub.delivery_system != delivery_system) continue;
+            if (hub.running and !hub.stopping and !hub.release_now and hub.accepting_clients) return true;
+        }
+        return false;
+    }
+
     pub fn join(self: *Manager, frequency_hz: u32, bandwidth_hz: u32, delivery_system: u8, pmt_pid: u16) JoinOutcome {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);

@@ -103,7 +103,9 @@ fn restore(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
     try optional(writer, stats.playlists);
     try writer.print(",\"playlist_channels_skipped\":{d},\"channels\":", .{stats.playlist_channels_skipped});
     try optional(writer, stats.channels);
-    try writer.print(",\"channels_skipped\":{d},\"device_id_changed\":{s}}}", .{ stats.channels_skipped, if (device_after != device_before) "true" else "false" });
+    try writer.print(",\"channels_skipped\":{d},\"channel_alternates\":", .{stats.channels_skipped});
+    try optional(writer, stats.channel_alternates);
+    try writer.print(",\"channel_alternates_skipped\":{d},\"device_id_changed\":{s}}}", .{ stats.channel_alternates_skipped, if (device_after != device_before) "true" else "false" });
     reply.json(res, 200, writer.buffered());
 }
 

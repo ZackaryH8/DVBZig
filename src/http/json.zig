@@ -86,7 +86,18 @@ pub fn multiplexes(allocator: std.mem.Allocator, items: []const database.KnownMu
     return writer.buffered();
 }
 
-pub fn channels(allocator: std.mem.Allocator, items: []const database.KnownChannel) ![]const u8 {
+/// Per-channel facts the catalogue row does not hold, rendered alongside it.
+pub const ChannelDetail = struct {
+    /// A logo resolves for this channel (see `logos.zig`).
+    has_logo: bool = false,
+    /// The operator's fallbacks, in the order they are tried.
+    alternates: []const []const u8 = &.{},
+    /// Identical copies on other transmitters, found automatically.
+    copies: []const []const u8 = &.{},
+};
+
+/// `details`, when given, runs parallel to `items`.
+pub fn channels(allocator: std.mem.Allocator, items: []const database.KnownChannel, details: ?[]const ChannelDetail) ![]const u8 {
     var out = std.Io.Writer.Allocating.init(allocator);
     const writer = &out.writer;
     try writer.writeAll("{\"channels\":[");
@@ -118,10 +129,31 @@ pub fn channels(allocator: std.mem.Allocator, items: []const database.KnownChann
             if (item.broadcast_visible) "true" else "false",
             if (item.is_hidden) "true" else "false",
         });
+        try writer.writeAll(",\"broadcast_name\":");
+        try writeString(writer, if (item.broadcast_name.len > 0) item.broadcast_name else item.name);
+        try writer.print(",\"has_display_name\":{s}", .{if (item.has_display_name) "true" else "false"});
+        if (details) |all| {
+            const detail = all[index];
+            try writer.writeAll(",\"logo_url\":");
+            if (detail.has_logo) try writer.print("\"/logos/{s}\"", .{item.id}) else try writer.writeAll("null");
+            try writer.writeAll(",\"alternates\":");
+            try writeStrings(writer, detail.alternates);
+            try writer.writeAll(",\"copies\":");
+            try writeStrings(writer, detail.copies);
+        }
         try writer.writeAll("}");
     }
     try writer.writeAll("]}");
     return writer.buffered();
+}
+
+fn writeStrings(writer: *std.Io.Writer, values: []const []const u8) !void {
+    try writer.writeAll("[");
+    for (values, 0..) |value, index| {
+        if (index > 0) try writer.writeAll(",");
+        try writeString(writer, value);
+    }
+    try writer.writeAll("]");
 }
 
 pub fn epgSources(allocator: std.mem.Allocator, items: []const database.EpgSource) ![]const u8 {
@@ -290,7 +322,7 @@ test "renderers grow past any fixed response buffer" {
     };
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const body = try channels(arena.allocator(), &items);
+    const body = try channels(arena.allocator(), &items, null);
     try std.testing.expect(body.len > 64 * 1024);
     try std.testing.expect(std.mem.startsWith(u8, body, "{\"channels\":["));
     try std.testing.expect(std.mem.endsWith(u8, body, "]}"));

@@ -63,9 +63,19 @@ pub const KnownChannel = struct {
     broadcast_visible: bool = true,
     /// The operator removed this service from exported lineups.
     is_hidden: bool = false,
+    /// The name the broadcaster gives the service. `name` is the published
+    /// one: the operator's override when there is one, otherwise this.
+    broadcast_name: []u8 = &.{},
+    /// `name` is an operator override.
+    has_display_name: bool = false,
+    /// Two of the three parts of the DVB triplet. Identical copies of a
+    /// service on another transmitter share both (see `alternates.zig`).
+    original_network_id: u16 = 0,
+    service_id: u16 = 0,
 
     pub fn deinit(self: KnownChannel, allocator: std.mem.Allocator) void {
         allocator.free(self.id);
+        allocator.free(self.broadcast_name);
         allocator.free(self.multiplex_id);
         allocator.free(self.name);
         allocator.free(self.provider);
@@ -236,10 +246,11 @@ pub fn listMultiplexes(self: Database) ![]KnownMultiplex {
 /// services from a transmitter plan.
 pub fn listChannels(self: Database) ![]KnownChannel {
     const statement = try self.prepare(
-        "SELECT c.id, c.multiplex_id, c.logical_channel_number, c.name, " ++
+        "SELECT c.id, c.multiplex_id, c.logical_channel_number, COALESCE(c.display_name, c.name), " ++
             "COALESCE(c.provider, ''), c.service_type, COALESCE(m.name, ''), COALESCE(m.transmitter_site, ''), " ++
             "m.frequency_hz, m.delivery_system, COALESCE(c.last_seen_at, ''), c.is_preferred_region, " ++
-            "c.is_stale, c.broadcast_visible, c.is_hidden " ++
+            "c.is_stale, c.broadcast_visible, c.is_hidden, c.name, c.display_name IS NOT NULL, " ++
+            "c.original_network_id, c.service_id " ++
             "FROM channels AS c JOIN multiplexes AS m ON m.id = c.multiplex_id " ++
             "ORDER BY c.logical_channel_number IS NULL, c.logical_channel_number, c.name;",
     );
@@ -270,6 +281,10 @@ pub fn listChannels(self: Database) ![]KnownChannel {
             .is_stale = c.sqlite3_column_int(statement, 12) != 0,
             .broadcast_visible = c.sqlite3_column_int(statement, 13) != 0,
             .is_hidden = c.sqlite3_column_int(statement, 14) != 0,
+            .broadcast_name = try columnTextDup(self, statement, 15),
+            .has_display_name = c.sqlite3_column_int(statement, 16) != 0,
+            .original_network_id = @intCast(c.sqlite3_column_int(statement, 17)),
+            .service_id = @intCast(c.sqlite3_column_int(statement, 18)),
         });
     }
     return result.toOwnedSlice(self.allocator);
@@ -318,7 +333,7 @@ pub fn clearPreferredRegion(self: Database, channel_id: []const u8) !bool {
 /// Look up a service and its display name for a live session.
 pub fn streamChannel(self: Database, channel_id: []const u8) !?StreamChannel {
     const statement = try self.prepare(
-        "SELECT c.name, c.service_id, c.pmt_pid, m.frequency_hz, m.bandwidth_hz, m.delivery_system " ++
+        "SELECT COALESCE(c.display_name, c.name), c.service_id, c.pmt_pid, m.frequency_hz, m.bandwidth_hz, m.delivery_system " ++
             "FROM channels AS c JOIN multiplexes AS m ON m.id = c.multiplex_id " ++
             "WHERE c.id = ? LIMIT 1;",
     );
@@ -345,6 +360,121 @@ pub fn setChannelHidden(self: Database, channel_id: []const u8, hidden: bool) !b
     try bindText(statement, 2, channel_id);
     if (c.sqlite3_step(statement) != c.SQLITE_DONE) return error.DatabaseError;
     return c.sqlite3_changes(self.handle) > 0;
+}
+
+/// Set or clear (null) the operator's name for a service. A rescan rewrites
+/// the broadcast name but leaves this alone.
+pub fn setDisplayName(self: Database, channel_id: []const u8, display_name: ?[]const u8) !bool {
+    const statement = try self.prepare("UPDATE channels SET display_name = ? WHERE id = ?;");
+    defer _ = c.sqlite3_finalize(statement);
+    try bindOptionalText(statement, 1, display_name);
+    try bindText(statement, 2, channel_id);
+    if (c.sqlite3_step(statement) != c.SQLITE_DONE) return error.DatabaseError;
+    return c.sqlite3_changes(self.handle) > 0;
+}
+
+/// A service's published and broadcast names, for finding its picon.
+pub const ChannelNames = struct {
+    name: []u8,
+    broadcast_name: []u8,
+
+    pub fn deinit(self: ChannelNames, allocator: std.mem.Allocator) void {
+        allocator.free(self.name);
+        allocator.free(self.broadcast_name);
+    }
+};
+
+pub fn channelNames(self: Database, channel_id: []const u8) !?ChannelNames {
+    const statement = try self.prepare("SELECT COALESCE(display_name, name), name FROM channels WHERE id = ?;");
+    defer _ = c.sqlite3_finalize(statement);
+    try bindText(statement, 1, channel_id);
+    if (c.sqlite3_step(statement) != c.SQLITE_ROW) return null;
+    const name = try columnTextDup(self, statement, 0);
+    errdefer self.allocator.free(name);
+    return .{ .name = name, .broadcast_name = try columnTextDup(self, statement, 1) };
+}
+
+/// One operator-chosen fallback for a channel.
+pub const ChannelAlternate = struct {
+    channel_id: []u8,
+    alternate_id: []u8,
+
+    pub fn deinit(self: ChannelAlternate, allocator: std.mem.Allocator) void {
+        allocator.free(self.channel_id);
+        allocator.free(self.alternate_id);
+    }
+};
+
+/// Every stored fallback, grouped by channel and in the order they are tried.
+pub fn listAlternates(self: Database) ![]ChannelAlternate {
+    return queryAlternates(self, null);
+}
+
+/// The fallbacks of one channel, in the order they are tried.
+pub fn alternatesOf(self: Database, channel_id: []const u8) ![]ChannelAlternate {
+    return queryAlternates(self, channel_id);
+}
+
+fn queryAlternates(self: Database, channel_id: ?[]const u8) ![]ChannelAlternate {
+    const statement = try self.prepare(
+        "SELECT channel_id, alternate_id FROM channel_alternates " ++
+            "WHERE ?1 IS NULL OR channel_id = ?1 ORDER BY channel_id, position;",
+    );
+    defer _ = c.sqlite3_finalize(statement);
+    try bindOptionalText(statement, 1, channel_id);
+    var result: std.ArrayList(ChannelAlternate) = .empty;
+    errdefer {
+        for (result.items) |item| item.deinit(self.allocator);
+        result.deinit(self.allocator);
+    }
+    while (true) {
+        const status = c.sqlite3_step(statement);
+        if (status == c.SQLITE_DONE) break;
+        if (status != c.SQLITE_ROW) return error.DatabaseError;
+        const owner = try columnTextDup(self, statement, 0);
+        errdefer self.allocator.free(owner);
+        try result.append(self.allocator, .{ .channel_id = owner, .alternate_id = try columnTextDup(self, statement, 1) });
+    }
+    return result.toOwnedSlice(self.allocator);
+}
+
+/// Replace a channel's fallbacks with `alternate_ids`, in that order. Returns
+/// false for an unknown channel; an id naming no service, the channel itself,
+/// or a repeat is `error.InvalidValue`, and nothing changes.
+pub fn setAlternates(self: Database, channel_id: []const u8, alternate_ids: []const []const u8) !bool {
+    {
+        const statement = try self.prepare("SELECT 1 FROM channels WHERE id = ?;");
+        defer _ = c.sqlite3_finalize(statement);
+        try bindText(statement, 1, channel_id);
+        if (c.sqlite3_step(statement) != c.SQLITE_ROW) return false;
+    }
+    try self.exec("BEGIN IMMEDIATE;");
+    errdefer self.exec("ROLLBACK;") catch {};
+    {
+        const statement = try self.prepare("DELETE FROM channel_alternates WHERE channel_id = ?;");
+        defer _ = c.sqlite3_finalize(statement);
+        try bindText(statement, 1, channel_id);
+        if (c.sqlite3_step(statement) != c.SQLITE_DONE) return error.DatabaseError;
+    }
+    const insert = try self.prepare(
+        "INSERT INTO channel_alternates(channel_id, alternate_id, position) " ++
+            "SELECT ?1, id, ?3 FROM channels WHERE id = ?2;",
+    );
+    defer _ = c.sqlite3_finalize(insert);
+    for (alternate_ids, 0..) |alternate_id, position| {
+        _ = c.sqlite3_reset(insert);
+        try bindText(insert, 1, channel_id);
+        try bindText(insert, 2, alternate_id);
+        try bindInt(insert, 3, @intCast(position));
+        switch (c.sqlite3_step(insert)) {
+            c.SQLITE_DONE => {},
+            c.SQLITE_CONSTRAINT => return error.InvalidValue,
+            else => return error.DatabaseError,
+        }
+        if (c.sqlite3_changes(self.handle) != 1) return error.InvalidValue;
+    }
+    try self.exec("COMMIT;");
+    return true;
 }
 
 pub fn upsertChannel(self: Database, multiplex_id: []const u8, original_network_id: u16, transport_stream_id: u16, service: psi.Service) !void {
@@ -519,4 +649,50 @@ test "only a complete rescan marks a vanished service stale, and a later sightin
         std.testing.allocator.free(channels);
     }
     for (channels) |channel| try std.testing.expect(!channel.is_stale);
+}
+
+test "an operator name survives a rescan and fallbacks keep their order" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path_len = try tmp.dir.realPath(std.testing.io, &path_buffer);
+    const database = try Database.init(std.testing.allocator, std.testing.io, path_buffer[0..path_len]);
+    defer database.deinit();
+
+    var services = [_]psi.Service{ testService(0x10bf, 2, "BBC TWO"), testService(0x10c0, 3, "BBC THREE"), testService(0x10c1, 4, "BBC FOUR") };
+    const multiplex: Multiplex = .{ .frequency_hz = 482_000_000, .bandwidth_hz = 8_000_000, .delivery_system = "DVB-T" };
+    const catalogue: psi.Catalogue = .{ .network_id = 0x233a, .original_network_id = 0x233a, .transport_stream_id = 0x104f, .services = &services };
+    _ = try database.upsertDiscoveredServices(multiplex, catalogue);
+    try std.testing.expect(try database.setDisplayName("service-9018-4175-4287", "BBC Two"));
+    try std.testing.expect(!try database.setDisplayName("service-0-0-0", "Nothing"));
+    _ = try database.upsertDiscoveredServices(multiplex, catalogue);
+
+    const channels = try database.listChannels();
+    defer {
+        for (channels) |channel| channel.deinit(std.testing.allocator);
+        std.testing.allocator.free(channels);
+    }
+    for (channels) |channel| if (std.mem.eql(u8, channel.id, "service-9018-4175-4287")) {
+        try std.testing.expectEqualStrings("BBC Two", channel.name);
+        try std.testing.expectEqualStrings("BBC TWO", channel.broadcast_name);
+        try std.testing.expect(channel.has_display_name);
+        try std.testing.expectEqual(@as(u16, 0x10bf), channel.service_id);
+    };
+    const stream = (try database.streamChannel("service-9018-4175-4287")).?;
+    defer stream.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("BBC Two", stream.name);
+
+    const two = "service-9018-4175-4287";
+    try std.testing.expect(try database.setAlternates(two, &.{ "service-9018-4175-4289", "service-9018-4175-4288" }));
+    try std.testing.expectError(error.InvalidValue, database.setAlternates(two, &.{two}));
+    try std.testing.expectError(error.InvalidValue, database.setAlternates(two, &.{"service-0-0-0"}));
+    const stored = try database.alternatesOf(two);
+    defer {
+        for (stored) |item| item.deinit(std.testing.allocator);
+        std.testing.allocator.free(stored);
+    }
+    // The rejected replacements rolled back; the first list stands.
+    try std.testing.expectEqual(@as(usize, 2), stored.len);
+    try std.testing.expectEqualStrings("service-9018-4175-4289", stored[0].alternate_id);
+    try std.testing.expectEqualStrings("service-9018-4175-4288", stored[1].alternate_id);
 }

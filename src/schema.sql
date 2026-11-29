@@ -99,7 +99,20 @@ CREATE TABLE IF NOT EXISTS channels (
   broadcast_visible INTEGER NOT NULL DEFAULT 1,
   -- The operator removed this service from exported lineups.
   is_hidden INTEGER NOT NULL DEFAULT 0,
+  -- The operator's name for this service. NULL publishes the broadcast name.
+  -- A rescan rewrites `name` but never this.
+  display_name TEXT,
   UNIQUE(original_network_id, transport_stream_id, service_id)
+);
+-- Operator-chosen fallbacks, tried in position order when a channel cannot be
+-- tuned. Identical copies of a service on another transmitter are found
+-- automatically (src/alternates.zig) and are not stored here.
+CREATE TABLE IF NOT EXISTS channel_alternates (
+  channel_id TEXT NOT NULL REFERENCES channels(id),
+  alternate_id TEXT NOT NULL REFERENCES channels(id),
+  position INTEGER NOT NULL,
+  PRIMARY KEY(channel_id, alternate_id),
+  CHECK(channel_id <> alternate_id)
 );
 CREATE TABLE IF NOT EXISTS tuner_pins (
   adapter_index INTEGER NOT NULL,

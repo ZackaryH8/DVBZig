@@ -24,6 +24,7 @@ const migrations = [_]Migration{
     .{ .version = 100, .apply = addChannelLifecycleColumns },
     .{ .version = 101, .apply = addDefaultPlaylistColumn },
     .{ .version = 102, .apply = addCridColumns },
+    .{ .version = 103, .apply = addChannelDisplayNameColumn },
 };
 
 pub fn runMigrations(self: Database) !void {
@@ -94,6 +95,12 @@ pub fn addCridColumns(self: Database) !void {
     if (!try hasColumn(self, "epg_programmes", "series_crid")) try self.exec("ALTER TABLE epg_programmes ADD COLUMN series_crid TEXT;");
     try self.exec("CREATE INDEX IF NOT EXISTS epg_programmes_programme_crid ON epg_programmes(programme_crid, start_at) WHERE programme_crid IS NOT NULL;");
     try self.exec("CREATE INDEX IF NOT EXISTS epg_programmes_series_crid ON epg_programmes(series_crid, start_at) WHERE series_crid IS NOT NULL;");
+}
+
+/// The operator's name for a service. `channel_alternates` needs no step: the
+/// schema creates it with `IF NOT EXISTS` on every start.
+pub fn addChannelDisplayNameColumn(self: Database) !void {
+    if (!try hasColumn(self, "channels", "display_name")) try self.exec("ALTER TABLE channels ADD COLUMN display_name TEXT;");
 }
 
 pub fn addTunerPinPreTuneColumnIfNeeded(self: Database) !void {
@@ -265,6 +272,7 @@ test "a database carrying an unrelated old version 5 still gets the channel colu
         try database.exec("ALTER TABLE channels DROP COLUMN is_stale;");
         try database.exec("ALTER TABLE channels DROP COLUMN broadcast_visible;");
         try database.exec("ALTER TABLE channels DROP COLUMN is_hidden;");
+        try database.exec("ALTER TABLE channels DROP COLUMN display_name;");
     }
     const database = try Database.init(std.testing.allocator, std.testing.io, path_buffer[0..path_len]);
     defer database.deinit();

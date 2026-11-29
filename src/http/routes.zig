@@ -1,6 +1,7 @@
 const std = @import("std");
 const exports = @import("routes/exports.zig");
 const hdhomerun = @import("routes/hdhomerun.zig");
+const logos = @import("routes/logos.zig");
 const prometheus = @import("routes/prometheus.zig");
 const v1 = @import("routes/v1.zig");
 const web = @import("routes/web.zig");
@@ -16,6 +17,7 @@ pub fn register(router: anytype) void {
     web.register(router);
     hdhomerun.register(router);
     exports.register(router);
+    logos.register(router);
     prometheus.register(router);
 
     var api_v1 = router.group("/api/v1", .{});
