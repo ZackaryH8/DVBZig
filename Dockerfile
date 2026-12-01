@@ -47,7 +47,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends libcap2-bin \
   && apt-get purge -y libcap2-bin && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
 COPY db /usr/share/dvbzig/db
 COPY --from=web-build /web/dist /usr/share/dvbzig/web
-USER dvbzig
+# Starts as root only to sort out ownership and tuner groups, then drops to an
+# ordinary user before DVBZig runs. `user:` still works and skips all of it.
+COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/dvbzig-entrypoint
 ENV DVBZIG_DATA_DIR=/var/lib/dvbzig \
     DVBZIG_WEB_DIR=/usr/share/dvbzig/web \
     DVBZIG_HTTP_PORT=6565 \
@@ -58,4 +60,4 @@ EXPOSE 6565/tcp 6443/tcp 65001/udp 1900/udp
 # whatever port and address the container was configured with.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD ["/bin/bash", "-c", "exec 3<>/dev/tcp/${DVBZIG_BIND_ADDRESS:-127.0.0.1}/${DVBZIG_HTTP_PORT:-6565} && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '^ok' <&3"]
-ENTRYPOINT ["/usr/local/bin/dvbzig"]
+ENTRYPOINT ["/usr/local/bin/dvbzig-entrypoint"]

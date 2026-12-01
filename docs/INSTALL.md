@@ -56,8 +56,8 @@ missing. On Debian and Ubuntu install `linux-firmware` (and, for some
 Hauppauge sticks, `firmware-linux-nonfree` on Debian), then unplug and
 replug the tuner.
 
-Note which group owns the tuner devices. It's almost always `video` (GID 44),
-and the setup script checks it for you:
+Note which group owns the tuner devices. It's almost always `video` (GID 44).
+The Docker image finds it by itself:
 
 ```sh
 stat -c '%G (GID %g)' /dev/dvb/adapter0/frontend0
@@ -82,7 +82,7 @@ The script:
 1. checks Docker and lists the tuners it can see,
 2. asks for the port (default **6565**), the data folder, your time zone,
    and a few optional settings, each with a sensible default,
-3. creates the data folder owned by you, so the container can write to it,
+3. creates the data folder owned by you,
 4. writes your answers to `.env`, and
 5. offers to download and start DVBZig.
 
@@ -92,28 +92,25 @@ The script:
 
 ```sh
 cp .env.example .env
-nano .env                      # set DVBZIG_PORT, DVBZIG_UID/GID, DVBZIG_DVB_GID…
-mkdir -p data                  # must be owned by DVBZIG_UID
+nano .env                      # set DVBZIG_PORT, DVBZIG_UID/GID…
 docker compose up -d
 ```
 
-Create the data folder yourself before the first start. If Docker creates
-it, root owns it, and DVBZig, which doesn't run as root, will refuse to
-start. Every variable is described in [CONFIGURATION.md](CONFIGURATION.md).
+The container creates the data folder and gives it to `DVBZIG_UID` when it
+starts, then runs DVBZig as that user. Every variable is described in [CONFIGURATION.md](CONFIGURATION.md).
 
 ### Or use one compose file, without cloning
 
 If you'd rather not clone the repository, copy
 [`examples/docker-compose.yml`](../examples/docker-compose.yml) into an empty
-folder. It has every setting inline. Edit `user:` and `group_add:` for your
-machine, then:
+folder. It has every setting inline. Set `PUID` and `PGID` to your
+user and group (`id -u`, `id -g`), then:
 
 ```sh
-mkdir data
 docker compose up -d
 ```
 
-To change the port, uncomment `environment:` and `DVBZIG_HTTP_PORT`. DVBZig uses host
+To change the port, uncomment `DVBZIG_HTTP_PORT`. DVBZig uses host
 networking, so a `ports:` mapping has no effect.
 
 ### Check it started
@@ -289,7 +286,7 @@ docker compose start
 ```
 
 To restore, stop DVBZig, replace the data folder with the backup's contents,
-make sure it's still owned by `DVBZIG_UID`, and start it again.
+and start it again. The container fixes the files' owner when it starts.
 
 ## Install without Docker
 
@@ -393,7 +390,8 @@ restart. See [`DVBZIG_LOG_LEVEL`](CONFIGURATION.md#dvbzig_log_level).
 
 **No tuners appear.** Check `ls /dev/dvb` on the host first (see
 [step 1](#1-check-your-tuner)). If the host sees them but DVBZig logs a
-permission error, `DVBZIG_DVB_GID` doesn't match the group that owns
+permission error, restart the container so it finds the tuners' group again.
+If your compose file sets `user:`, `group_add` must match the group that owns
 `/dev/dvb/adapter0/frontend0`. Tuners plugged in after DVBZig starts are
 picked up automatically.
 

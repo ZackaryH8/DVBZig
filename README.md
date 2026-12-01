@@ -47,28 +47,29 @@ services:
     image: ghcr.io/zackaryh8/dvbzig:latest
     container_name: dvbzig
     network_mode: host            # required: Plex finds tuners by UDP broadcast
-    user: "1000:1000"             # your user and group: id -u ; id -g
-    group_add:
-      - "44"                      # tuner group: stat -c %g /dev/dvb/adapter0/frontend0
     device_cgroup_rules:
       - 'c 212:* rwm'             # allows DVB tuners, including ones plugged in later
     volumes:
       - /dev/dvb:/dev/dvb:ro
-      - ./data:/var/lib/dvbzig    # must be owned by the user above
+      - ./data:/var/lib/dvbzig
     environment:
+      PUID: "1000"                # your user and group: id -u ; id -g
+      PGID: "1000"
       DVBZIG_HTTP_PORT: "6565"    # web console, Plex and stream port
       TZ: Europe/London           # time zone for the daily guide refresh
     stop_grace_period: 20s
     restart: unless-stopped
 ```
 
-Check `user` and `group_add` against your machine using the commands in the
-comments, then create the data folder and start it:
+Then start it:
 
 ```sh
-mkdir data                        # do this first, or Docker creates it as root
 docker compose up -d
 ```
+
+`PUID` and `PGID` are the user and group that will own `./data`; 1000 is the
+first user on most Linux machines. The container creates the folder, gives it
+to that user and finds your tuners' group by itself.
 
 Open `http://<server-address>:6565`, sign in as `admin` / `admin`, choose a
 new password, and follow the three setup steps. Images are published for

@@ -89,12 +89,10 @@ frontends=(/dev/dvb/adapter*/frontend*)
 shopt -u nullglob
 if ((${#frontends[@]})); then
   ok "${#frontends[@]} tuner(s) found: ${frontends[*]}"
-  detected_dvb_gid=$(stat -c %g "${frontends[0]}")
-  ok "Tuners belong to group $(stat -c %G "${frontends[0]}") (GID $detected_dvb_gid)"
+  ok "Tuners belong to group $(stat -c %G "${frontends[0]}") (GID $(stat -c %g "${frontends[0]}")); the container finds this itself"
 else
   warn "No tuners under /dev/dvb. Plug one in (DVBZig picks it up later), or"
   warn "check its driver/firmware with: dmesg | grep -i dvb"
-  detected_dvb_gid=44
 fi
 echo
 
@@ -132,11 +130,9 @@ ask data_path "Where to keep the database on this computer" "$(existing DVBZIG_D
 # Run as whoever is setting this up (or the sudo caller), so they own the data.
 default_uid=${SUDO_UID:-$(id -u)}
 default_gid=${SUDO_GID:-$(id -g)}
-if [[ $default_uid == 0 ]]; then default_uid=10001; default_gid=10001; fi
+if [[ $default_uid == 0 ]]; then default_uid=1000; default_gid=1000; fi
 run_uid=$(existing DVBZIG_UID "$default_uid")
 run_gid=$(existing DVBZIG_GID "$default_gid")
-
-ask dvb_gid "Group ID that owns the tuners" "$(existing DVBZIG_DVB_GID "$detected_dvb_gid")"
 
 detected_tz=$( (timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null) | head -n 1 )
 ask tz "Time zone" "$(existing TZ "${detected_tz:-Europe/London}")"
@@ -151,17 +147,10 @@ if [[ ! -d $data_path ]]; then
   mkdir -p "$data_path"
   ok "Created $data_path"
 fi
-owner=$(stat -c %u "$data_path")
-if [[ $owner == "$run_uid" ]]; then
+if [[ $(stat -c %u "$data_path") == "$run_uid" ]]; then
   ok "$data_path is owned by UID $run_uid"
 else
-  warn "$data_path is owned by UID $owner, but the container will run as UID $run_uid."
-  if confirm "Fix it now with: sudo chown -R $run_uid:$run_gid $data_path ?" y; then
-    sudo chown -R "$run_uid:$run_gid" "$data_path"
-    ok "Ownership fixed"
-  else
-    warn "DVBZig will refuse to start until that directory is writable by UID $run_uid."
-  fi
+  ok "The container will give $data_path to UID $run_uid when it starts"
 fi
 echo
 
@@ -182,7 +171,7 @@ DVBZIG_TRUSTED_NETWORKS=$trusted
 DVBZIG_DATA_PATH=$data_path
 DVBZIG_UID=$run_uid
 DVBZIG_GID=$run_gid
-DVBZIG_DVB_GID=$dvb_gid
+DVBZIG_DVB_GID=$(existing DVBZIG_DVB_GID '')
 DVBZIG_TUNER_LINGER_SECONDS=$linger
 DVBZIG_INSTANCE_NAME=$instance_name
 DVBZIG_COOKIE_SECURE=$(existing DVBZIG_COOKIE_SECURE 0)

@@ -5,16 +5,15 @@ services:
     image: ghcr.io/zackaryh8/dvbzig:latest   # or pin a version, e.g. :0.1.0
     container_name: dvbzig
     network_mode: host            # required: Plex finds tuners by UDP broadcast
-    user: "1000:1000"             # your user and group (`id -u`, `id -g`); must own ./data
-    group_add:
-      - "44"                      # group owning your tuners: stat -c %g /dev/dvb/adapter0/frontend0
     device_cgroup_rules:
       - 'c 212:* rwm'             # allows DVB tuners, including ones plugged in later
     volumes:
       - /dev/dvb:/dev/dvb:ro
-      - ./data:/var/lib/dvbzig    # create it first: mkdir data
+      - ./data:/var/lib/dvbzig
+    environment:
+      PUID: "1000"                # your user and group: id -u ; id -g
+      PGID: "1000"
     # Everything below is optional; the defaults are shown.
-    # environment:
     #   DVBZIG_HTTP_PORT: "6565"          # web console, Plex and stream port
     #   DVBZIG_HTTPS_PORT: "6443"         # HTTPS for HD in the browser TV app; "0" turns it off
     #   TZ: "Europe/London"               # time zone for the daily guide refresh

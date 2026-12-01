@@ -38,8 +38,8 @@ docker compose up -d
 | `DVBZIG_LOG_LEVEL` | `info` | See [below](#dvbzig_log_level). |
 | `DVBZIG_LOG_FORMAT` | `auto` | See [below](#dvbzig_log_format). |
 | `DVBZIG_DATA_PATH` | `./data` | Folder **on the host** that holds the database. Back it up. |
-| `DVBZIG_UID` / `DVBZIG_GID` | `10001` | Host user and group the container runs as. They must own `DVBZIG_DATA_PATH`. `setup.sh` uses yours (`id -u`, `id -g`). |
-| `DVBZIG_DVB_GID` | `44` | Group that owns `/dev/dvb` on the host, so the container can open the tuners. Check with `stat -c %g /dev/dvb/adapter0/frontend0`. |
+| `DVBZIG_UID` / `DVBZIG_GID` | owner of the data folder, or `1000` | Host user and group DVBZig runs as, passed to the container as `PUID` / `PGID`. The container starts as root, gives them the data folder, then drops to them. `setup.sh` uses yours (`id -u`, `id -g`). See [below](#user-and-permissions). |
+| `DVBZIG_DVB_GID` | detected | Extra group for the tuners. The groups owning the devices in `/dev/dvb` are found when the container starts (`44` if there are none yet), so this is needed only for a tuner plugged in later that belongs to a different group. |
 | `TZ` | `Europe/London` | Time zone for the daily guide refresh time set in Settings, and for log timestamps. |
 | `DVBZIG_VERSION` | `latest` | Image tag to run: `latest` (newest release), a version such as `0.1.0` to stay on it, or `edge` (newest commit). |
 | `DVBZIG_IMAGE` | `ghcr.io/zackaryh8/dvbzig` | Image repository, e.g. your own fork's. |
@@ -48,6 +48,29 @@ docker compose up -d
 The container uses host networking (Plex discovers tuners by UDP broadcast,
 which doesn't cross a Docker bridge), so there is no `ports:` mapping to edit.
 Change `DVBZIG_PORT` instead.
+
+### User and permissions
+
+The container starts as root, and before DVBZig runs it:
+
+1. picks the user: `PUID` and `PGID`, or the data folder's owner, or 1000 if
+   root owns the folder;
+2. gives that user anything in the data folder that isn't theirs. It leaves a
+   folder alone if it holds files but not DVBZig's database or a `picons`
+   folder, in case the path is wrong;
+3. adds the groups that own the tuners in `/dev/dvb`;
+4. drops to that user for good.
+
+`docker exec` opens a root shell; add `-u 1000` (your `PUID`) to work as the
+same user as DVBZig.
+
+**To have no root step at all**, set `user: "1000:1000"` and
+`group_add: ["44"]` in the compose file. DVBZig then starts directly, `PUID`
+and `PGID` are ignored, and the data folder must already belong to that user.
+Compose files written for 0.3.0 and earlier do this and keep working.
+
+`PUID=0` runs DVBZig as root. Use it only with rootless Docker, where root in
+the container is your own user on the host.
 
 ## Server variables
 

@@ -20,9 +20,6 @@ services:
     # 65001, which does not cross a Docker bridge network. It also means the
     # port is chosen with DVBZIG_PORT below, not with a `ports:` mapping.
     network_mode: host
-    # Run as the host user that owns the data directory, so the database is
-    # readable and writable from both sides. ./scripts/setup.sh fills these in.
-    user: "${DVBZIG_UID:-10001}:${DVBZIG_GID:-10001}"
     # Bind the DVB directory so device nodes created by a USB hot-plug remain
     # visible after the container starts. `devices:` alone grants only the
     # nodes that existed at creation time.
@@ -36,11 +33,14 @@ services:
     # after startup without giving the service privileged-container access.
     device_cgroup_rules:
       - 'c 212:* rwm'
-    # Match the host group that owns /dev/dvb frontend nodes (normally video,
-    # GID 44). Check with: stat -c %g /dev/dvb/adapter0/frontend0
-    group_add:
-      - "${DVBZIG_DVB_GID:-44}"
     environment:
+      # The host user and group to run as. The container starts as root, makes
+      # the data folder theirs, finds the tuners' group, then drops to them.
+      # Empty means "whoever owns the data folder", or 1000 for a new one.
+      PUID: "${DVBZIG_UID:-}"
+      PGID: "${DVBZIG_GID:-}"
+      # Only for tuners whose group isn't detected at start.
+      DVBZIG_DVB_GID: "${DVBZIG_DVB_GID:-}"
       DVBZIG_HTTP_PORT: "${DVBZIG_PORT:-6565}"
       # HTTPS for the TV app's HD channels, with a certificate DVBZig makes
       # and keeps in the data folder. 0 turns it off.

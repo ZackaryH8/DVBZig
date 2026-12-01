@@ -60,8 +60,8 @@ Jetzig. Nothing in `build.zig.zon` references them; only `vendor/httpz` is used.
 - `src/config.zig` — env only: `DVBZIG_TRUSTED_NETWORKS`, `DVBZIG_HTTP_PORT`
   (default 6565), `DVBZIG_DATA_DIR` (default `/var/lib/dvbzig`),
   `DVBZIG_COOKIE_SECURE`. `X-Forwarded-*` is deliberately never trusted.
-  Note `DVBZIG_DVB_GID` in `docker-compose.yml` is a Compose-level `group_add`
-  value, not something the app reads.
+  Note `DVBZIG_DVB_GID` in `docker-compose.yml` and `PUID`/`PGID` are read by
+  `docker/entrypoint.sh`, not by the app.
 
 ### HTTP layer (`src/http.zig` facade → `src/http/`)
 - `server.zig` — httpz configured with **one worker, one connection, one
