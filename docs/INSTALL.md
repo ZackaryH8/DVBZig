@@ -421,7 +421,9 @@ Transmitter & channels, then scan again. A rescan never loses channel numbers
 you already had.
 
 **Reporting a bug:** Settings → About → *Copy diagnostic report*, and paste it
-into your report together with the relevant part of the log.
+into a [bug report](https://github.com/ZackaryH8/DVBZig/issues/new/choose)
+together with the relevant part of the log. Remove anything private first.
+For questions, use [Discussions](https://github.com/ZackaryH8/DVBZig/discussions).
 
 ## Uninstalling
 
