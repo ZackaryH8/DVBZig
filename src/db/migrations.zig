@@ -25,6 +25,7 @@ const migrations = [_]Migration{
     .{ .version = 101, .apply = addDefaultPlaylistColumn },
     .{ .version = 102, .apply = addCridColumns },
     .{ .version = 103, .apply = addChannelDisplayNameColumn },
+    .{ .version = 104, .apply = addTunerLingerColumn },
 };
 
 pub fn runMigrations(self: Database) !void {
@@ -101,6 +102,32 @@ pub fn addCridColumns(self: Database) !void {
 /// schema creates it with `IF NOT EXISTS` on every start.
 pub fn addChannelDisplayNameColumn(self: Database) !void {
     if (!try hasColumn(self, "channels", "display_name")) try self.exec("ALTER TABLE channels ADD COLUMN display_name TEXT;");
+}
+
+/// How long a multiplex stays tuned after its last viewer. NULL follows
+/// DVBZIG_TUNER_LINGER_SECONDS.
+pub fn addTunerLingerColumn(self: Database) !void {
+    if (!try hasColumn(self, "app_settings", "tuner_linger_seconds")) try self.exec("ALTER TABLE app_settings ADD COLUMN tuner_linger_seconds INTEGER;");
+}
+
+/// Key pins by physical tuner. Existing ones know only an adapter number, so
+/// they get a key saying that until `adoptTunerPins` sees what is there.
+pub fn addTunerPinKeyIfNeeded(self: Database) !void {
+    if (try hasTunerPinColumn(self, "tuner_key")) return;
+    try self.exec("BEGIN IMMEDIATE;");
+    errdefer self.exec("ROLLBACK;") catch {};
+    try self.exec("ALTER TABLE tuner_pins RENAME TO tuner_pins_by_number;");
+    try self.exec(
+        "CREATE TABLE tuner_pins (tuner_key TEXT PRIMARY KEY, adapter_index INTEGER NOT NULL, " ++
+            "frontend_index INTEGER NOT NULL DEFAULT 0, multiplex_id TEXT NOT NULL REFERENCES multiplexes(id), " ++
+            "pre_tune INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(multiplex_id));",
+    );
+    try self.exec(
+        "INSERT INTO tuner_pins(tuner_key, adapter_index, frontend_index, multiplex_id, pre_tune, created_at) " ++
+            "SELECT 'adapter' || adapter_index || '/frontend' || frontend_index, adapter_index, frontend_index, multiplex_id, pre_tune, created_at FROM tuner_pins_by_number;",
+    );
+    try self.exec("DROP TABLE tuner_pins_by_number;");
+    try self.exec("COMMIT;");
 }
 
 pub fn addTunerPinPreTuneColumnIfNeeded(self: Database) !void {

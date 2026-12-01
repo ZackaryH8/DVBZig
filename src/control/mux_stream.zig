@@ -159,7 +159,7 @@ pub const Manager = struct {
         defer self.mutex.unlock(self.io);
         for (&self.hubs) |*hub| {
             if (hub.frequency_hz != frequency_hz or hub.delivery_system != delivery_system) continue;
-            if (hub.running and !hub.stopping and !hub.release_now and hub.accepting_clients) return true;
+            if (hub.running and !hub.stopping and !hub.release_now and !hub.draining and hub.accepting_clients) return true;
         }
         return false;
     }
@@ -171,7 +171,7 @@ pub const Manager = struct {
             if (hub.frequency_hz != frequency_hz or hub.bandwidth_hz != bandwidth_hz or hub.delivery_system != delivery_system) continue;
             if (hub.starting and !hub.running) return .starting;
             if (!hub.running) continue;
-            if (hub.stopping or hub.release_now or !hub.accepting_clients) return .draining;
+            if (hub.stopping or hub.release_now or hub.draining or !hub.accepting_clients) return .draining;
             const client = self.addClient(hub, hub_index) orelse return .saturated;
             hub.clients[client.client].pmt_pid = pmt_pid;
             addClientPids(hub, &hub.clients[client.client], &.{ 0x0000, pmt_pid }) catch {
@@ -317,29 +317,63 @@ pub const Manager = struct {
     }
 
     /// End one client-less, lingering on-demand hub so its frontend returns to
-    /// the pool, and wait (briefly) until it has. Returns false when there was
-    /// nothing to reclaim.
-    pub fn reclaimLingering(self: *Manager) bool {
+    /// the pool, and wait (briefly) until it has. The one idle longest goes
+    /// first, since it is the least likely to be reopened. Returns false when
+    /// there was nothing to reclaim.
+    ///
+    /// Only a frontend the caller could then use is taken: one it has not
+    /// tried and, for a viewer, one that receives `delivery_system`.
+    pub fn reclaimLingering(self: *Manager, delivery_system: ?u8, tried: *const tuner.Manager.Tried) bool {
         self.mutex.lockUncancelable(self.io);
         var target: ?struct { index: usize, generation: u64 } = null;
+        var longest: i64 = std.math.maxInt(i64);
         for (&self.hubs, 0..) |*hub, index| {
-            if (!hub.running or !hub.owns_lease or hub.keep_warm or hub.stopping or hub.hasClients()) continue;
-            hub.release_now = true;
+            if (!hub.running or !hub.owns_lease or hub.keep_warm or hub.stopping or hub.release_now or hub.hasClients()) continue;
+            if (tried.isSet(tuner.Manager.triedIndex(.{ .adapter_index = hub.adapter_index, .frontend_index = hub.frontend_index, .owner = .stream }))) continue;
+            if (delivery_system) |system| if (!self.tuners.canReceive(hub.adapter_index, hub.frontend_index, system)) continue;
+            // Null means its last viewer left so recently that its reader has
+            // not looked yet.
+            const since = hub.idle_since_ms orelse std.math.maxInt(i64) - 1;
+            if (since >= longest) continue;
+            longest = since;
             target = .{ .index = index, .generation = hub.generation };
-            break;
         }
+        if (target) |found| self.hubs[found.index].release_now = true;
         self.mutex.unlock(self.io);
         const found = target orelse return false;
         var waited: u32 = 0;
         while (waited < 2000) : (waited += 10) {
             self.mutex.lockUncancelable(self.io);
             const hub = &self.hubs[found.index];
+            // A worker releases its lease in the same step as its hub.
             const gone = !hub.running or hub.generation != found.generation;
             self.mutex.unlock(self.io);
             if (gone) return true;
             std.Io.sleep(self.io, std.Io.Duration.fromMilliseconds(10), .awake) catch return true;
         }
         return true;
+    }
+
+    pub fn setLinger(self: *Manager, seconds: u32) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.linger_ms = seconds * 1000;
+    }
+
+    pub fn lingerSeconds(self: *Manager) u32 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.linger_ms / 1000;
+    }
+
+    /// While a frontend is disabled its hub keeps its viewers but takes no
+    /// more, and ends when the last of them leaves.
+    pub fn setDraining(self: *Manager, adapter_index: u8, frontend_index: u8, draining: bool) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (&self.hubs) |*hub| {
+            if (hub.running and hub.adapter_index == adapter_index and hub.frontend_index == frontend_index) hub.draining = draining;
+        }
     }
 
     /// `lease` must already belong to this frontend. The source worker releases
@@ -528,11 +562,19 @@ pub const Manager = struct {
             // before the hub is reset: `leave` refuses a hub that is no
             // longer running, so afterwards nothing can reach them.
             for (&hub.clients) |*client| self.clearClient(client);
-            hub.* = .{};
+            // The slot stays taken until the devices are closed, and is then
+            // freed in one step with the lease. Anyone waiting for this hub to
+            // go can therefore claim its frontend as soon as it has.
+            hub.stopping = true;
+            hub.source = null;
+            hub.history = null;
             self.mutex.unlock(self.io);
             if (source) |*item| item.deinit();
             if (history) |buffer| self.allocator.free(buffer);
+            self.mutex.lockUncancelable(self.io);
             if (owns_lease) self.tuners.release(.{ .adapter_index = adapter, .frontend_index = frontend, .owner = .stream });
+            hub.* = .{};
+            self.mutex.unlock(self.io);
             if (failed) {
                 log.warn("adapter{d}/frontend{d} stopped reading {f}: {s}; its viewers were disconnected", .{ adapter, frontend, logging.mhz(frequency_hz), stop_reason });
             } else {
@@ -546,7 +588,9 @@ pub const Manager = struct {
             const hub = &self.hubs[hub_index];
             if (!self.keepRunning(hub)) {
                 failed = false;
-                stop_reason = if (hub.release_now)
+                stop_reason = if (hub.draining)
+                    "its tuner was disabled and the last viewer left"
+                else if (hub.release_now)
                     "released on request (shutdown, or the frontend was needed elsewhere)"
                 else if (!hub.owns_lease)
                     "its warm pin was released and the last viewer left"
@@ -592,6 +636,7 @@ pub const Manager = struct {
             hub.idle_since_ms = null;
             return true;
         }
+        if (hub.draining) return false;
         if (hub.keep_warm) return true;
         // A pinned hub that is no longer warm only drains its viewers; its pin
         // lease is returned by the control plane once it stops.
@@ -1073,4 +1118,74 @@ test "an on-demand hub lingers after its last viewer, until reclaimed" {
     // waiting on it.
     manager.hubs[0] = .{ .running = true, .borrowed_pin = true };
     try std.testing.expect(!manager.keepRunning(&manager.hubs[0]));
+}
+
+test "the multiplex idle longest is taken back first, and only from a tuner that will do" {
+    var tuners = tuner.Manager.init(std.testing.io);
+    var adapters: [3]dvb.Adapter = undefined;
+    for (&adapters, 0..) |*adapter, index| {
+        adapter.* = .{ .index = @intCast(index), .frontend_count = 1 };
+        adapter.frontends[0] = .{ .has_demux = true, .has_dvr = true, .delivery_system_count = 1 };
+        // Adapter 0 cannot receive HD.
+        adapter.frontends[0].delivery_systems[0] = if (index == 0) dvb.sys_dvbt else dvb.sys_dvbt2;
+    }
+    tuners.reconcile(&adapters);
+    var manager = Manager.init(std.testing.allocator, std.testing.io, &tuners);
+    defer manager.deinit();
+    defer manager.hubs = @splat(.{});
+    for (0..3) |index| {
+        try std.testing.expect(tuners.acquireStream(@intCast(index), 0));
+        manager.hubs[index] = .{ .running = true, .generation = index + 1, .owns_lease = true, .adapter_index = @intCast(index), .idle_since_ms = @intCast(index * 100) };
+    }
+    // Stand in for the readers, which end a hub and its lease together.
+    const Readers = struct {
+        fn run(hubs: *Manager, stop: *std.atomic.Value(bool)) void {
+            while (!stop.load(.acquire)) {
+                hubs.mutex.lockUncancelable(hubs.io);
+                for (&hubs.hubs) |*hub| if (hub.running and hub.release_now) {
+                    hubs.tuners.release(.{ .adapter_index = hub.adapter_index, .frontend_index = 0, .owner = .stream });
+                    hub.* = .{};
+                };
+                hubs.mutex.unlock(hubs.io);
+                std.Io.sleep(hubs.io, std.Io.Duration.fromMilliseconds(1), .awake) catch return;
+            }
+        }
+    };
+    var stop = std.atomic.Value(bool).init(false);
+    const thread = try std.Thread.spawn(.{}, Readers.run, .{ &manager, &stop });
+    defer {
+        stop.store(true, .release);
+        thread.join();
+    }
+    var tried = tuner.Manager.Tried.initEmpty();
+    try std.testing.expect(manager.reclaimLingering(dvb.sys_dvbt2, &tried));
+    try std.testing.expect(!tuners.isOwned(1, 0) and tuners.isOwned(2, 0) and tuners.isOwned(0, 0));
+    // A frontend that has already failed this request is left alone.
+    tried.set(tuner.Manager.triedIndex(.{ .adapter_index = 2, .frontend_index = 0, .owner = .stream }));
+    try std.testing.expect(!manager.reclaimLingering(dvb.sys_dvbt2, &tried));
+    try std.testing.expect(manager.reclaimLingering(dvb.sys_dvbt2, &.initEmpty()));
+    try std.testing.expect(!manager.reclaimLingering(dvb.sys_dvbt2, &.initEmpty()));
+    // A scan can use any of them.
+    try std.testing.expect(manager.reclaimLingering(null, &.initEmpty()));
+    try std.testing.expect(!tuners.isOwned(0, 0));
+}
+
+test "a disabled tuner's hub keeps its viewers, takes no more, then ends" {
+    var tuners = tuner.Manager.init(std.testing.io);
+    var manager = Manager.init(std.testing.allocator, std.testing.io, &tuners);
+    defer manager.deinit();
+    defer manager.hubs[0] = .{};
+    manager.hubs[0] = .{ .running = true, .generation = 1, .frequency_hz = 482_000_000, .bandwidth_hz = 8_000_000, .delivery_system = dvb.sys_dvbt, .borrowed_pin = true, .keep_warm = true };
+    const client = manager.addClient(&manager.hubs[0], 0) orelse return error.TestUnexpectedResult;
+    manager.setDraining(0, 0, true);
+    try std.testing.expect(manager.keepRunning(&manager.hubs[0]));
+    switch (manager.join(482_000_000, 8_000_000, dvb.sys_dvbt, 0x100)) {
+        .draining => {},
+        else => return error.TestUnexpectedResult,
+    }
+    manager.clearClient(&manager.hubs[0].clients[client.client]);
+    try std.testing.expect(!manager.keepRunning(&manager.hubs[0]));
+    // Enabled again before it ended.
+    manager.setDraining(0, 0, false);
+    try std.testing.expect(manager.keepRunning(&manager.hubs[0]));
 }

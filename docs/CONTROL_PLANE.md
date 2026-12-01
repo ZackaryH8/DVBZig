@@ -50,7 +50,9 @@ any state → unavailable / failed
 `DVBZIG_TUNER_LINGER_SECONDS` ago (default 30). It stays tuned so Plex's
 close-and-reopen of a tuner stream, or a viewer flicking back, needs no retune.
 A lingering frontend is never a reason to refuse work: `attachService`, scans
-and guide grabs reclaim it at once (`mux_stream.Manager.reclaimLingering`).
+and guide grabs reclaim it at once (`mux_stream.Manager.reclaimLingering`). The
+MUX idle longest goes first, only if its tuner can receive what is wanted, and
+another is tried if the freed tuner fails.
 
 `warm` is intentionally stricter than "an open frontend": it requires RF lock,
 a resident MUX reader, and observed PSI. `recovering` retains the pin intent and
@@ -123,8 +125,8 @@ DELETE /api/v1/tuners/:adapter_index/:frontend_index/warm-pin
 ```
 
 The older adapter-only `/tuners/:tuner_index/pin` calls remain as frontend-0
-compatibility endpoints. Durable `tuner_pins` rows now use the same
-`{adapter_index, frontend_index}` key.
+compatibility endpoints. Durable `tuner_pins` rows are keyed by physical tuner;
+their indexes record where it was last seen.
 
 `GET /api/v1/tuner-pins` always returns that explicit pair. It includes the
 legacy `tuner_index` field only when `frontend_index` is `0`, because an
@@ -138,11 +140,31 @@ reader. A warm-pin `DELETE` is idempotent and removes the durable intent even
 if the frontend has been unplugged, then lets the controller clean up any
 still-live reader or watchdog safely.
 
+## Tuner identity and modes
+
+Pins and modes belong to a physical tuner, not to an adapter number. Its key is
+the USB vendor, product and serial number; the USB port if the serial is
+missing, a placeholder or shared; the PCI slot for a card; and the adapter
+number only when sysfs gives nothing else (`src/dvb/frontend.zig`). Pins move
+with their tuner when Linux renumbers it. If another tuner has taken the number
+of a missing one, the missing tuner's pin waits for it to return.
+
+`PUT /api/v1/tuners/:adapter_index/:frontend_index/mode` takes one of:
+
+| Mode | Meaning |
+|---|---|
+| `shared` | The default. Other programs can use the tuner while it is idle. |
+| `reserved` | The DVR node is held open while the tuner is idle (`src/dvb/dvr.zig`). Programs that read the DVR node cannot stream from it (one reading through the demux node may), and the demodulator stays asleep because the frontend is not open. They can still open the frontend, so this discourages rather than prevents. |
+| `disabled` | Never opened, not even by discovery, and not counted for Plex. Current viewers finish, nobody new joins, and a warm pin is remembered but paused. |
+
+Linux has no way to reserve a tuner outright. The only complete protection is
+not giving other programs access to `/dev/dvb`.
+
+`PUT /api/v1/tuner-linger` with `{"seconds": 0-3600}`, or `null` to follow
+`DVBZIG_TUNER_LINGER_SECONDS`, sets the linger without a restart.
+
 ## Current follow-up work
 
-- Add a hot-plug-safe physical identity to durable pins. The current key is
-  explicit adapter/frontend identity, but Linux adapter numbering can still
-  change across a USB topology change.
 - A cold tune (no reader on the MUX yet) still waits for the broadcaster's
   next key frame after lock; only joins benefit from the history buffer.
 - Verify full frontend tune properties, not only RF lock, if another local

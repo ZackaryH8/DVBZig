@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type Adapter, type OperationalFrontend, type SignalHistorySample } from '../api';
+  import { api, type Adapter, type OperationalFrontend, type SignalHistorySample, type TunerMode } from '../api';
   import Icon from '../ui/Icon.svelte';
   import Badge from '../ui/Badge.svelte';
   import Dialog from '../ui/Dialog.svelte';
@@ -63,6 +63,56 @@
   function openDetails(frontend: OperationalFrontend) {
     detailsKey = key(frontend);
     detailsOpen = true;
+  }
+
+  // ---- how a tuner may be used --------------------------------------
+
+  const modes: { value: TunerMode; title: string; detail: string }[] = [
+    { value: 'shared', title: 'Shared', detail: 'DVBZig uses it when needed. While it is idle, other programs on the server can use it.' },
+    { value: 'reserved', title: 'Reserved', detail: "Discourages other programs: DVBZig holds the tuner's stream output while it sleeps, so most can't stream from it. Another program can still open the tuner and block it, so the sure way is not to give other programs access to /dev/dvb." },
+    { value: 'disabled', title: 'Disabled', detail: "DVBZig never opens it and doesn't offer it to Plex. Anyone watching can finish first. A multiplex it was kept ready on is remembered." },
+  ];
+  let modeFor = $state<OperationalFrontend | null>(null);
+  let modeOpen = $state(false);
+  let modeChoice = $state<TunerMode>('shared');
+  let modeSaving = $state(false);
+
+  function openMode(frontend: OperationalFrontend) {
+    modeFor = frontend;
+    modeChoice = frontend.mode;
+    modeOpen = true;
+  }
+
+  async function saveMode() {
+    if (!modeFor) return;
+    modeSaving = true;
+    try {
+      await api.setTunerMode(modeFor.adapter_index, modeFor.frontend_index, modeChoice);
+      await refreshOperations();
+      modeOpen = false;
+      const name = `Tuner ${modeFor.adapter_index + 1}`;
+      const busy = modeChoice === 'disabled' && modeFor.client_count > 0;
+      toast(busy ? `${name} will be disabled once its viewers stop. You can end their streams from Home.` : `${name} is now ${modeChoice}.`);
+    } catch (err) {
+      toastError(err, 'The tuner could not be changed.');
+    } finally {
+      modeSaving = false;
+    }
+  }
+
+  // ---- linger -------------------------------------------------------
+
+  const lingerOptions = [[0, 'Not at all'], [30, '30 seconds'], [120, '2 minutes'], [600, '10 minutes'], [1800, '30 minutes'], [3600, '1 hour']] as const;
+  const linger = $derived(live.operations?.hdhomerun.linger_seconds ?? null);
+
+  async function saveLinger(seconds: number) {
+    try {
+      await api.setTunerLinger(seconds);
+      toast('Saved.');
+    } catch (err) {
+      toastError(err);
+    }
+    await refreshOperations();
   }
 
   // ---- keep ready (warm pin) ----------------------------------------
@@ -148,10 +198,17 @@
             {#if !signal?.locked}<span class="muted small">{frontend.state === 'idle' ? 'Measured while the tuner is in use' : 'No signal lock'}</span>{:else}<SignalMeter {signal} />{/if}
           </div>
 
-          {#if frontend.desired_warm_pin}
+          {#if frontend.mode === 'disabled' && frontend.state !== 'disabled'}
+            <p class="muted small">Being disabled: it stops when its current use ends.</p>
+          {:else if frontend.mode === 'reserved'}
+            <p class="muted small">{frontend.hold === 'blocked' ? 'Reserved, but another program has its stream output. DVBZig keeps trying.' : 'Reserved: most other programs cannot stream from it.'}</p>
+          {/if}
+          {#if frontend.desired_warm_pin && frontend.mode === 'disabled'}
+            <p class="muted small">Will be kept ready on {frontend.mux?.name ?? 'a multiplex'} again when enabled.</p>
+          {:else if frontend.desired_warm_pin}
             <div class="ready">
               <Icon name="bolt" size={16} />
-              <span class="grow small">Kept ready on <strong>{frontend.mux?.name ?? 'a multiplex'}</strong>: its channels start instantly, but this tuner can't be used for others.</span>
+              <span class="grow small">Kept ready on <strong>{frontend.mux?.name ?? 'a multiplex'}</strong>: its channels start instantly, but this tuner stays on and can't be used for others.</span>
               {#if isAdmin()}<button class="btn btn-sm" onclick={() => stopPin(frontend)}>Stop</button>{/if}
             </div>
           {/if}
@@ -160,13 +217,29 @@
         <div class="card-footer">
           <button class="btn btn-sm btn-ghost" onclick={() => openDetails(frontend)} disabled={!info}><Icon name="info" size={15} />Details</button>
           <span class="grow"></span>
-          {#if isAdmin() && !frontend.desired_warm_pin && frontend.present}
+          {#if isAdmin() && frontend.present}<button class="btn btn-sm btn-ghost" onclick={() => openMode(frontend)}>Usage…</button>{/if}
+          {#if isAdmin() && !frontend.desired_warm_pin && frontend.present && frontend.mode !== 'disabled'}
             <button class="btn btn-sm" onclick={() => openPin(frontend)} disabled={!catalogue.multiplexes.length}><Icon name="bolt" size={15} />Keep ready…</button>
           {/if}
         </div>
       </article>
     {/each}
   </div>
+{/if}
+
+{#if isAdmin() && linger !== null}
+  <section class="card section">
+    <div class="card-header">
+      <div>
+        <h2>After the last viewer leaves</h2>
+        <p>How long a tuner stays on its multiplex, so going back to it is instant. It stays powered and closed to other programs meanwhile, but DVBZig takes it back at once for another channel, a scan or a guide update.</p>
+      </div>
+      <select class="select linger" aria-label="Stay tuned for" value={linger} onchange={(event) => saveLinger(Number(event.currentTarget.value))}>
+        {#if !lingerOptions.some(([seconds]) => seconds === linger)}<option value={linger}>{linger} seconds</option>{/if}
+        {#each lingerOptions as [seconds, label] (seconds)}<option value={seconds}>{label}</option>{/each}
+      </select>
+    </div>
+  </section>
 {/if}
 
 <section class="card section">
@@ -273,6 +346,24 @@
   {/if}
   {#snippet footer()}
     <button class="btn" onclick={() => (detailsOpen = false)}>Close</button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={modeOpen} title={`How Tuner ${(modeFor?.adapter_index ?? 0) + 1} is used`} description="Saved for this device, so it still applies if it moves to another port or Linux renumbers it.">
+  <div class="stack-sm">
+    {#each modes as mode (mode.value)}
+      <label class="choice">
+        <input type="radio" name="tuner-mode" value={mode.value} bind:group={modeChoice} />
+        <span class="choice-body">
+          <span class="choice-title">{mode.title}</span>
+          <span class="choice-detail">{mode.detail}</span>
+        </span>
+      </label>
+    {/each}
+  </div>
+  {#snippet footer()}
+    <button class="btn" onclick={() => (modeOpen = false)}>Cancel</button>
+    <button class="btn btn-primary" disabled={modeSaving || modeChoice === modeFor?.mode} onclick={saveMode}>{#if modeSaving}<span class="spinner"></span>{/if}Save</button>
   {/snippet}
 </Dialog>
 
@@ -389,6 +480,10 @@
       padding-bottom: 0;
       border-bottom: 0;
     }
+  }
+  .linger {
+    width: auto;
+    flex: none;
   }
   .section {
     margin-top: var(--space-5);

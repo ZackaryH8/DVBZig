@@ -1,6 +1,5 @@
 const std = @import("std");
 const config = @import("config.zig");
-const dvb = @import("dvb.zig");
 const http = @import("http.zig");
 const logging = @import("log.zig");
 const tls = @import("tls.zig");
@@ -31,10 +30,6 @@ pub fn main(init: std.process.Init) !void {
     // Before any thread exists, so every thread inherits the blocked mask and
     // only the dedicated signal thread receives SIGINT/SIGTERM.
     try http.installSignalHandling(init.io);
-
-    const adapters = try dvb.discover(allocator, init.io);
-    defer allocator.free(adapters);
-    dvb.logDiagnostics(adapters);
 
     var app = try http.App.init(allocator, init.io, &settings);
     var app_live = true;

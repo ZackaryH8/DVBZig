@@ -223,6 +223,7 @@ export type OperationalFrontendState =
   | 'scanning'
   | 'recovering'
   | 'releasing'
+  | 'disabled'
   | 'failed'
   | 'unavailable';
 
@@ -242,6 +243,8 @@ export interface OperationalMux {
   services: OperationalService[];
 }
 
+export type TunerMode = 'shared' | 'reserved' | 'disabled';
+
 export interface OperationalFrontend {
   adapter_index: number;
   frontend_index: number;
@@ -249,6 +252,9 @@ export interface OperationalFrontend {
   scan_eligible: boolean;
   /// Another program on the server holds this tuner.
   in_use_elsewhere: boolean;
+  mode: TunerMode;
+  /// Whether a reserved tuner's stream output is held, or another program has it.
+  hold: 'none' | 'held' | 'blocked';
   state: OperationalFrontendState;
   desired_warm_pin: boolean;
   release_requested: boolean;
@@ -537,6 +543,8 @@ export const api = {
     method: 'PUT', body: JSON.stringify({ multiplex_id: multiplexId })
   }),
   clearWarmPin: (adapterIndex: number, frontendIndex: number) => request<{ pins: TunerPin[] }>(`${V1}/tuners/${adapterIndex}/${frontendIndex}/warm-pin`, { method: 'DELETE' }),
+  setTunerMode: (adapterIndex: number, frontendIndex: number, mode: TunerMode) => request<{ mode: TunerMode }>(`${V1}/tuners/${adapterIndex}/${frontendIndex}/mode`, { method: 'PUT', body: JSON.stringify({ mode }) }),
+  setTunerLinger: (seconds: number) => request<{ linger_seconds: number }>(`${V1}/tuner-linger`, { method: 'PUT', body: JSON.stringify({ seconds }) }),
   /** Adapter/frontend-0 compatibility endpoint for pre-control-plane clients. */
   setTunerPin: (tunerIndex: number, multiplexId: string) => request<{ pins: TunerPin[] }>(`${V1}/tuners/${tunerIndex}/pin`, {
     method: 'PUT', body: JSON.stringify({ multiplex_id: multiplexId })

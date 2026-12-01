@@ -114,14 +114,22 @@ CREATE TABLE IF NOT EXISTS channel_alternates (
   PRIMARY KEY(channel_id, alternate_id),
   CHECK(channel_id <> alternate_id)
 );
+-- `tuner_key` names the physical tuner (see src/dvb/frontend.zig); the indexes
+-- are only where it was last seen, since Linux may renumber adapters.
 CREATE TABLE IF NOT EXISTS tuner_pins (
+  tuner_key TEXT PRIMARY KEY,
   adapter_index INTEGER NOT NULL,
   frontend_index INTEGER NOT NULL DEFAULT 0,
   multiplex_id TEXT NOT NULL REFERENCES multiplexes(id),
   pre_tune INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY(adapter_index, frontend_index),
   UNIQUE(multiplex_id)
+);
+
+-- Tuners the operator has set to something other than 'shared'.
+CREATE TABLE IF NOT EXISTS tuner_modes (
+  tuner_key TEXT PRIMARY KEY,
+  mode TEXT NOT NULL CHECK(mode IN ('reserved', 'disabled'))
 );
 CREATE TABLE IF NOT EXISTS channel_popularity (
   channel_id TEXT PRIMARY KEY REFERENCES channels(id),

@@ -8,11 +8,10 @@ const psi = @import("../psi.zig");
 const keepPinTuning = @import("PinnedMuxManager.zig").keepPinTuning;
 const PmtCollector = @import("PmtCollector.zig");
 const makePmtPacket = @import("PmtCollector.zig").makePmtPacket;
-const enableNonblocking = @import("demux.zig").enableNonblocking;
 const max_live_pids = @import("demux.zig").max_live_pids;
 const startTransportStreamTap = @import("demux.zig").startTransportStreamTap;
 const demuxPath = @import("frontend.zig").demuxPath;
-const dvrPath = @import("frontend.zig").dvrPath;
+const dvr_node = @import("dvr.zig");
 const frontendPath = @import("frontend.zig").frontendPath;
 const ScanTarget = @import("tune.zig").ScanTarget;
 const tuneAndWaitForLock = @import("tune.zig").tuneAndWaitForLock;
@@ -86,9 +85,7 @@ pub fn open(io: std.Io, adapter_index: u8, frontend_index: u8, target: ScanTarge
     if (!try tuneAndWaitForLock(io, session.frontend.?, target, .{ .context = null, .on_progress = keepPinTuning })) return error.NoSignalLock;
     try session.addPid(0x0000); // PAT
     try session.addPid(pmt_pid);
-    var dvr_path: [80]u8 = undefined;
-    session.dvr = try std.Io.Dir.openFileAbsolute(io, try dvrPath(&dvr_path, adapter_index, frontend_index), .{});
-    enableNonblocking(&session.dvr.?);
+    session.dvr = try dvr_node.open(io, adapter_index, frontend_index);
     return session;
 }
 
@@ -97,7 +94,7 @@ pub fn deinit(self: *LiveSession) void {
         if (filter.*) |file| file.close(self.io);
         filter.* = null;
     }
-    if (self.dvr) |file| file.close(self.io);
+    if (self.dvr) |file| dvr_node.close(self.io, self.adapter_index, self.frontend_index, file);
     self.dvr = null;
     if (self.frontend) |file| file.close(self.io);
     self.frontend = null;

@@ -136,6 +136,7 @@ pub const Monitor = struct {
         for (self.adapters) |adapter| {
             for (adapter.frontends[0..adapter.frontend_count]) |frontend| {
                 if (count == samples.len) break;
+                if (frontend.mode == .disabled) continue;
                 samples[count] = .{
                     .adapter_index = adapter.index,
                     .frontend_index = frontend.index,
@@ -156,6 +157,29 @@ pub const Monitor = struct {
         };
     }
 
+    /// Hold the stream output of each reserved tuner, and let go of any that
+    /// was unplugged or is no longer reserved.
+    fn syncHolds(self: *Monitor, adapters: []const dvb.Adapter) void {
+        var wanted: [dvb.max_adapters][dvb.max_frontends]bool = @splat(@splat(false));
+        for (adapters) |adapter| for (adapter.frontends[0..adapter.frontend_count]) |frontend| {
+            wanted[adapter.index][frontend.index] = frontend.mode == .reserved and frontend.has_dvr;
+        };
+        for (wanted, 0..) |adapter, adapter_index| for (adapter, 0..) |want, frontend_index| {
+            const a: u8 = @intCast(adapter_index);
+            const f: u8 = @intCast(frontend_index);
+            const before = dvb.dvr.holdOf(self.io, a, f);
+            if (!want and before == .none) continue;
+            dvb.dvr.sync(self.io, a, f, want);
+            const after = dvb.dvr.holdOf(self.io, a, f);
+            if (after == before) continue;
+            switch (after) {
+                .held => log.info("adapter{d}/frontend{d} is reserved: its stream output is held while it is idle", .{ a, f }),
+                .blocked => log.warn("adapter{d}/frontend{d} could not be reserved, because another program has its stream output; retrying", .{ a, f }),
+                .none => log.info("adapter{d}/frontend{d} is no longer reserved", .{ a, f }),
+            }
+        };
+    }
+
     fn isRunning(self: *Monitor) bool {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -168,6 +192,7 @@ pub const Monitor = struct {
             return;
         };
         self.tuners.reconcile(adapters);
+        self.syncHolds(adapters);
 
         var next: [dvb.max_adapters][dvb.max_frontends]bool = @splat(@splat(false));
         for (adapters) |adapter| {

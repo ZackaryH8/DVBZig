@@ -167,8 +167,10 @@ Default `30`, range `0`–`3600`. How long a multiplex stays tuned after its
 last viewer leaves. Plex often closes and reopens a stream when it starts
 playing, and people flick back to the channel they were on; both are instant
 while the tuner lingers. A lingering tuner is handed over immediately if
-something else needs it, so a longer linger never blocks another channel.
-`0` releases tuners at once.
+something else needs it, so a longer linger never blocks another channel. It
+does keep the tuner powered, and closed to other programs, for that long.
+`0` releases tuners at once. Once changed on the Tuners page, that value is
+used instead of this one.
 
 ### `DVBZIG_FAST_START_SECONDS`
 
@@ -333,4 +335,4 @@ These aren't environment variables. Change them in the web console:
 | Settings → About | Version and a copyable diagnostic report for bug reports |
 | Channels | Hide channels, pick a regional variant where two share a number, build playlists |
 | Channels → Edit channel | A custom name and logo (used everywhere, Plex included), and fallback channels to try when this one can't be tuned |
-| Tuners | Keep a multiplex permanently tuned ("keep ready") |
+| Tuners | Keep a multiplex permanently tuned ("keep ready"), share, reserve or disable each tuner, how long tuners linger |

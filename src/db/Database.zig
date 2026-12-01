@@ -50,6 +50,11 @@ pub const listSignalSamples = tuners.listSignalSamples;
 pub const listTunerPins = tuners.listTunerPins;
 pub const setTunerPin = tuners.setTunerPin;
 pub const removeTunerPin = tuners.removeTunerPin;
+pub const adoptTunerPin = tuners.adoptTunerPin;
+pub const listTunerModes = tuners.listTunerModes;
+pub const setTunerMode = tuners.setTunerMode;
+pub const tunerLingerSeconds = settings.tunerLingerSeconds;
+pub const setTunerLingerSeconds = settings.setTunerLingerSeconds;
 pub const epgProgrammeCount = epg.epgProgrammeCount;
 pub const epgLastSuccess = epg.epgLastSuccess;
 pub const epgLastRefreshFailed = epg.epgLastRefreshFailed;
@@ -131,8 +136,9 @@ pub fn init(allocator: std.mem.Allocator, io: std.Io, data_dir: []const u8) !Dat
     try schema.removeDuplicateFrontendTunerPinsIfNeeded(database);
     // `CREATE TABLE IF NOT EXISTS` cannot add the new constraint to an
     // existing database, so retain an explicit unique index as well.
-    try database.exec("CREATE UNIQUE INDEX IF NOT EXISTS tuner_pins_multiplex_id_unique ON tuner_pins(multiplex_id);");
     try schema.addTunerPinPreTuneColumnIfNeeded(database);
+    try schema.addTunerPinKeyIfNeeded(database);
+    try database.exec("CREATE UNIQUE INDEX IF NOT EXISTS tuner_pins_multiplex_id_unique ON tuner_pins(multiplex_id);");
     try schema.addTransmitterSelectionColumnsIfNeeded(database);
     try schema.addMultiplexTransmitterSiteColumnIfNeeded(database);
     try schema.addHdhomerunDeviceIdColumnIfNeeded(database);

@@ -59,12 +59,14 @@ fn snapshot(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
         }
         if (frontend.desired_pin) warm += 1;
         if (frontend.holding_frontend) allocated += 1;
-        try writer.print("{{\"adapter_index\":{d},\"frontend_index\":{d},\"present\":{s},\"scan_eligible\":{s},\"in_use_elsewhere\":{s},\"state\":", .{
+        try writer.print("{{\"adapter_index\":{d},\"frontend_index\":{d},\"present\":{s},\"scan_eligible\":{s},\"in_use_elsewhere\":{s},\"mode\":\"{t}\",\"hold\":\"{t}\",\"state\":", .{
             frontend.adapter_index,
             frontend.frontend_index,
             if (frontend.present) "true" else "false",
             if (frontend.scan_eligible) "true" else "false",
             if (frontend.in_use_elsewhere) "true" else "false",
+            frontend.mode,
+            frontend.hold,
         });
         try render.writeString(writer, @tagName(frontend.state));
         try writer.print(",\"desired_warm_pin\":{s},\"release_requested\":{s},\"holding_frontend\":{s},\"rf_locked\":{s},\"psi_ready\":{s},\"client_count\":{d},\"error\":", .{
@@ -129,7 +131,7 @@ fn writeHdhomerun(app: *App, writer: anytype) !void {
     try writer.print(",\"last_request_at\":{d},\"rejected_total\":{d},\"last_rejected_client\":", .{ activity.last_at, activity.rejected_total });
     try render.writeString(writer, activity.last_rejected[0..activity.last_rejected_len]);
     try writer.print(",\"last_rejected_at\":{d},\"tune_failures\":{d},\"busy_rejections\":{d},\"linger_seconds\":{d}}}", .{
-        activity.last_rejected_at, activity.tune_failures, activity.busy_rejections, app.settings.tuner_linger_seconds,
+        activity.last_rejected_at, activity.tune_failures, activity.busy_rejections, app.mux_streams.lingerSeconds(),
     });
 }
 

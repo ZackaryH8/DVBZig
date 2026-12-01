@@ -32,6 +32,8 @@ pub const Manager = struct {
         owner: Owner,
         dvbt2: bool = false,
         in_use_elsewhere: bool = false,
+        mode: dvb.TunerMode = .shared,
+        key: dvb.Text = .{},
     };
 
     /// Frontends a job has already tried, one bit per adapter/frontend pair.
@@ -51,12 +53,29 @@ pub const Manager = struct {
         terrestrial: bool = false,
         has_demux: bool = false,
         has_dvr: bool = false,
+        dvbt: bool = false,
         dvbt2: bool = false,
+        mode: dvb.TunerMode = .shared,
+        /// Which physical tuner is here; empty while there is none.
+        key: dvb.Text = .{},
         owner: Owner = .idle,
         /// The kernel refused to open this frontend although no lease here
         /// covers it, so a different program has it open.
         in_use_elsewhere: bool = false,
         free_checks: u8 = 0,
+
+        /// Whether DVBZig could stream from it, were it not busy.
+        fn usable(self: *const Frontend) bool {
+            return self.present and self.mode != .disabled and self.terrestrial and self.has_demux and self.has_dvr;
+        }
+
+        fn receives(self: *const Frontend, delivery_system: u8) bool {
+            return switch (delivery_system) {
+                dvb.sys_dvbt => self.dvbt,
+                dvb.sys_dvbt2 => self.dvbt2,
+                else => false,
+            };
+        }
     };
 
     io: std.Io,
@@ -78,6 +97,7 @@ pub const Manager = struct {
                 frontend.terrestrial = false;
                 frontend.has_demux = false;
                 frontend.has_dvr = false;
+                frontend.key = .{};
             }
         }
         for (adapters) |adapter| {
@@ -87,7 +107,10 @@ pub const Manager = struct {
                 const slot = &self.frontends[adapter.index][frontend.index];
                 slot.present = true;
                 slot.terrestrial = supportsTerrestrial(frontend);
+                slot.dvbt = dvb.frontendSupports(frontend, dvb.sys_dvbt);
                 slot.dvbt2 = dvb.frontendSupports(frontend, dvb.sys_dvbt2);
+                slot.mode = frontend.mode;
+                slot.key = frontend.key;
                 slot.has_demux = frontend.has_demux;
                 slot.has_dvr = frontend.has_dvr;
             }
@@ -111,7 +134,7 @@ pub const Manager = struct {
         var best_rank: u8 = std.math.maxInt(u8);
         for (self.frontends, 0..) |adapter, adapter_index| {
             for (adapter, 0..) |frontend, frontend_index| {
-                if (!frontend.present or !frontend.terrestrial or !frontend.has_demux or !frontend.has_dvr or frontend.owner != .idle) continue;
+                if (!frontend.usable() or frontend.owner != .idle) continue;
                 const lease = Lease{ .adapter_index = @intCast(adapter_index), .frontend_index = @intCast(frontend_index), .owner = .scan };
                 if (tried.isSet(triedIndex(lease))) continue;
                 const rank = @as(u8, @intFromBool(frontend.in_use_elsewhere)) * 2 + @intFromBool(!frontend.dvbt2);
@@ -198,10 +221,42 @@ pub const Manager = struct {
             .owner = frontend.owner,
             .dvbt2 = frontend.dvbt2,
             .in_use_elsewhere = frontend.in_use_elsewhere,
+            .mode = frontend.mode,
+            .key = frontend.key,
         };
     }
 
-    pub fn streamFrontends(self: *Manager, destination: []StreamFrontend) usize {
+    /// Where the tuner with this key is plugged in now.
+    pub fn locate(self: *Manager, key: []const u8) ?StreamFrontend {
+        if (key.len == 0) return null;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (&self.frontends, 0..) |*adapter, adapter_index| for (adapter, 0..) |*frontend, frontend_index| {
+            if (frontend.present and std.mem.eql(u8, frontend.key.slice(), key)) return .{ .adapter_index = @intCast(adapter_index), .frontend_index = @intCast(frontend_index) };
+        };
+        return null;
+    }
+
+    pub fn canReceive(self: *Manager, adapter_index: u8, frontend_index: u8, delivery_system: u8) bool {
+        if (adapter_index >= dvb.max_adapters or frontend_index >= dvb.max_frontends) return false;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const frontend = &self.frontends[adapter_index][frontend_index];
+        return frontend.usable() and frontend.receives(delivery_system);
+    }
+
+    /// Whether any tuner, busy or not, could receive this delivery system.
+    pub fn anyCanReceive(self: *Manager, delivery_system: u8) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (&self.frontends) |*adapter| for (adapter) |*frontend| {
+            if (frontend.usable() and frontend.receives(delivery_system)) return true;
+        };
+        return false;
+    }
+
+    /// The tuners a viewer of a multiplex with this delivery system may use.
+    pub fn streamFrontends(self: *Manager, delivery_system: u8, destination: []StreamFrontend) usize {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         var count: usize = 0;
@@ -210,7 +265,7 @@ pub const Manager = struct {
         for ([_]bool{ false, true }) |elsewhere| {
             for (self.frontends, 0..) |adapter, adapter_index| {
                 for (adapter, 0..) |frontend, frontend_index| {
-                    if (!frontend.present or !frontend.has_demux or !frontend.has_dvr) continue;
+                    if (!frontend.usable() or !frontend.receives(delivery_system)) continue;
                     if (frontend.in_use_elsewhere != elsewhere) continue;
                     if (count == destination.len) return count;
                     destination[count] = .{ .adapter_index = @intCast(adapter_index), .frontend_index = @intCast(frontend_index) };
@@ -221,12 +276,14 @@ pub const Manager = struct {
         return count;
     }
 
-    pub fn presentCount(self: *Manager) u8 {
+    /// How many tuners DVBZig can offer Plex: not those disabled, unable to
+    /// receive terrestrial TV, or held by another program.
+    pub fn usableCount(self: *Manager) u8 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         var count: u8 = 0;
         for (self.frontends) |adapter| for (adapter) |frontend| {
-            if (frontend.present) count +|= 1;
+            if (frontend.usable() and !(frontend.in_use_elsewhere and frontend.owner == .idle)) count +|= 1;
         };
         return count;
     }
@@ -236,7 +293,7 @@ pub const Manager = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const frontend = &self.frontends[adapter_index][frontend_index];
-        if (!frontend.present or frontend.owner != .idle) return null;
+        if (!frontend.present or frontend.mode == .disabled or frontend.owner != .idle) return null;
         if (needs_ts_nodes and (!frontend.has_demux or !frontend.has_dvr)) return null;
         frontend.owner = owner;
         return .{ .adapter_index = adapter_index, .frontend_index = frontend_index, .owner = owner };
@@ -336,7 +393,7 @@ test "viewers are offered tuners held elsewhere last" {
     manager.reconcile(&adapters);
     _ = manager.noteInUseElsewhere(0, 0);
     var buffer: [3]Manager.StreamFrontend = undefined;
-    try std.testing.expectEqual(@as(usize, 3), manager.streamFrontends(&buffer));
+    try std.testing.expectEqual(@as(usize, 3), manager.streamFrontends(dvb.sys_dvbt, &buffer));
     for ([_]u8{ 1, 2, 0 }, buffer) |expected, item| try std.testing.expectEqual(expected, item.adapter_index);
 }
 
@@ -358,4 +415,39 @@ test "a tuner counts as held elsewhere until it stays free" {
     _ = manager.noteInUseElsewhere(1, 0);
     manager.reconcile(&adapters);
     try std.testing.expect(manager.snapshot(1, 0).in_use_elsewhere);
+}
+
+test "a disabled tuner is never handed out or counted" {
+    var manager = Manager.init(std.testing.io);
+    var adapters = threeAdapters();
+    adapters[1].frontends[0].mode = .disabled;
+    manager.reconcile(&adapters);
+    try std.testing.expect(!manager.acquireStream(1, 0));
+    try std.testing.expect(manager.acquirePin(1, 0) == null);
+    try std.testing.expectEqual(@as(u8, 2), manager.usableCount());
+    var buffer: [3]Manager.StreamFrontend = undefined;
+    for (buffer[0..manager.streamFrontends(dvb.sys_dvbt, &buffer)]) |item| try std.testing.expect(item.adapter_index != 1);
+    const first = manager.acquireScan() orelse return error.TestUnexpectedResult;
+    const second = manager.acquireScan() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(first.adapter_index != 1 and second.adapter_index != 1);
+    try std.testing.expect(manager.acquireScan() == null);
+}
+
+test "an HD viewer is only offered tuners that receive DVB-T2" {
+    var manager = Manager.init(std.testing.io);
+    const adapters = threeAdapters();
+    manager.reconcile(&adapters);
+    var buffer: [3]Manager.StreamFrontend = undefined;
+    try std.testing.expectEqual(@as(usize, 2), manager.streamFrontends(dvb.sys_dvbt2, &buffer));
+    try std.testing.expect(!manager.canReceive(0, 0, dvb.sys_dvbt2));
+    try std.testing.expect(manager.canReceive(0, 0, dvb.sys_dvbt));
+    try std.testing.expect(manager.anyCanReceive(dvb.sys_dvbt2));
+}
+
+test "tuners held elsewhere are not counted for Plex" {
+    var manager = Manager.init(std.testing.io);
+    const adapters = threeAdapters();
+    manager.reconcile(&adapters);
+    _ = manager.noteInUseElsewhere(2, 0);
+    try std.testing.expectEqual(@as(u8, 2), manager.usableCount());
 }

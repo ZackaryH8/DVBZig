@@ -173,7 +173,7 @@
                   {:else if frontend.state !== 'idle'}{state.description}{/if}
                 </div>
               </div>
-              {#if frontend.present && (frontend.state !== 'idle')}<SignalMeter signal={signalFor(frontend.adapter_index, frontend.frontend_index)} compact />{/if}
+              {#if frontend.present && frontend.state !== 'idle' && frontend.state !== 'disabled'}<SignalMeter signal={signalFor(frontend.adapter_index, frontend.frontend_index)} compact />{/if}
             </li>
           {/each}
         </ul>

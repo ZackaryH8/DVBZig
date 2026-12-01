@@ -48,6 +48,8 @@ export function issues(input: {
       list.push({ id: `tuner-${frontend.adapter_index}-gone`, tone: 'danger', title: `${name} is disconnected`, detail: 'Check that the USB tuner is plugged in. Its saved settings are kept.', action: { label: 'View tuners', href: 'tuners' } });
     } else if (frontend.in_use_elsewhere) {
       list.push({ id: `tuner-${frontend.adapter_index}-elsewhere`, tone: 'warning', title: `${name} is in use by another program`, detail: 'Something else on the server, such as tvheadend, has this tuner open, so DVBZig cannot use it. Stop that program or keep it off this tuner.', action: { label: 'View tuners', href: 'tuners' } });
+    } else if (frontend.hold === 'blocked' && frontend.state === 'idle') {
+      list.push({ id: `tuner-${frontend.adapter_index}-hold`, tone: 'warning', title: `${name} could not be reserved`, detail: 'Another program on the server has its stream output. DVBZig keeps trying.', action: { label: 'View tuners', href: 'tuners' } });
     } else if (frontend.state === 'failed') {
       list.push({ id: `tuner-${frontend.adapter_index}-failed`, tone: 'danger', title: `${name} has a problem`, detail: frontend.error || 'It could not be made ready.', action: { label: 'View tuners', href: 'tuners' } });
     } else if (frontend.state === 'recovering') {

@@ -5,14 +5,14 @@ const log = std.log.scoped(.dvb);
 const psi = @import("../psi.zig");
 const uapi = @import("uapi.zig");
 const configurePsiDemux = @import("demux.zig").configurePsiDemux;
-const enableNonblocking = @import("demux.zig").enableNonblocking;
 const readDvr = @import("demux.zig").readDvr;
 const epg_drain_limit_bytes = @import("epg_harvest.zig").epg_drain_limit_bytes;
 const epg_max_poll_overruns = @import("epg_harvest.zig").epg_max_poll_overruns;
 const Adapter = @import("frontend.zig").Adapter;
 const Frontend = @import("frontend.zig").Frontend;
 const discover = @import("frontend.zig").discover;
-const dvrPath = @import("frontend.zig").dvrPath;
+const discoverFrontend = @import("frontend.zig").discoverFrontend;
+const dvr_node = @import("dvr.zig");
 const frontendPath = @import("frontend.zig").frontendPath;
 const frontendSupports = @import("frontend.zig").frontendSupports;
 const ScanTarget = @import("tune.zig").ScanTarget;
@@ -83,22 +83,14 @@ pub fn scanUkUhf(allocator: std.mem.Allocator, io: std.Io, targets: []const Scan
 /// The selected device is revalidated after discovery so a hot-unplug produces
 /// a clear scan failure instead of retuning another frontend behind its back.
 pub fn scanUkUhfOnFrontend(allocator: std.mem.Allocator, io: std.Io, adapter_index: u8, frontend_index: u8, targets: []const ScanTarget, observer: ScanObserver) !ScanSummary {
-    const adapters = try discover(allocator, io);
-    defer allocator.free(adapters);
-    const tuner = findFrontend(adapters, adapter_index, frontend_index) orelse return error.NoUsableFrontend;
+    const tuner = try findFrontend(allocator, io, adapter_index, frontend_index) orelse return error.NoUsableFrontend;
     if (!frontendSupports(tuner.frontend, uapi.sys_dvbt) and !frontendSupports(tuner.frontend, uapi.sys_dvbt2)) return error.NoUsableFrontend;
     return scanUkUhfWithTuner(allocator, io, tuner, targets, observer);
 }
 
-pub fn findFrontend(adapters: []const Adapter, adapter_index: u8, frontend_index: u8) ?ScanTuner {
-    for (adapters) |adapter| {
-        if (adapter.index != adapter_index) continue;
-        for (adapter.frontends[0..adapter.frontend_count]) |frontend| {
-            if (frontend.index != frontend_index) continue;
-            return .{ .adapter_index = adapter_index, .frontend_index = frontend_index, .frontend = frontend };
-        }
-    }
-    return null;
+pub fn findFrontend(allocator: std.mem.Allocator, io: std.Io, adapter_index: u8, frontend_index: u8) !?ScanTuner {
+    const frontend = try discoverFrontend(allocator, io, adapter_index, frontend_index) orelse return null;
+    return .{ .adapter_index = adapter_index, .frontend_index = frontend_index, .frontend = frontend };
 }
 
 fn scanUkUhfWithTuner(allocator: std.mem.Allocator, io: std.Io, tuner: ScanTuner, targets: []const ScanTarget, observer: ScanObserver) !ScanSummary {
@@ -231,14 +223,11 @@ fn collectPsi(allocator: std.mem.Allocator, io: std.Io, adapter_index: u8, front
     var filters = configurePsiDemux(io, adapter_index, frontend_index) orelse return emptyCatalogue(allocator);
     defer filters.deinit(io);
 
-    var path_buffer: [80]u8 = undefined;
-    const path = try dvrPath(&path_buffer, adapter_index, frontend_index);
-    var dvr = std.Io.Dir.openFileAbsolute(io, path, .{}) catch |err| {
+    const dvr = dvr_node.open(io, adapter_index, frontend_index) catch |err| {
         log.warn("scan could not open DVR for adapter{d}/frontend{d}: {s}", .{ adapter_index, frontend_index, @errorName(err) });
         return emptyCatalogue(allocator);
     };
-    defer dvr.close(io);
-    enableNonblocking(&dvr);
+    defer dvr_node.close(io, adapter_index, frontend_index, dvr);
 
     // The service pass keeps its schedule sample too, so the parser is too
     // large for a worker stack.

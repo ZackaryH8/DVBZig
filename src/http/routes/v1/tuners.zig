@@ -1,4 +1,7 @@
 const std = @import("std");
+
+const log = std.log.scoped(.app);
+const database = @import("../../../db.zig");
 const dvb = @import("../../../dvb.zig");
 const mux_control = @import("../../../control/mux_manager.zig");
 const httpz = @import("httpz");
@@ -19,6 +22,8 @@ pub fn register(router: anytype) void {
     // existing v1 clients. New UI/API calls always name both coordinates.
     router.put("/tuners/:tuner_index/pin", setTunerPin, .{});
     router.delete("/tuners/:tuner_index/pin", clearTunerPin, .{});
+    router.put("/tuners/:adapter_index/:frontend_index/mode", setMode, .{});
+    router.put("/tuner-linger", setLinger, .{});
     router.get("/tuner-signal-history", signalHistory, .{});
 }
 
@@ -36,6 +41,7 @@ const TunerPinRequest = struct {
 const WarmPinFrontendCapability = enum {
     ready,
     missing,
+    disabled,
     not_terrestrial,
     missing_demux,
     missing_dvr,
@@ -66,6 +72,10 @@ fn tunerStatus(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
         reply.json(res, 404, "{\"error\":\"DVB tuner was not detected\"}");
         return;
     };
+    if (app.tuners.snapshot(tuner_index, 0).mode == .disabled) {
+        reply.json(res, 409, "{\"error\":\"this tuner is disabled\"}");
+        return;
+    }
     const telemetry = dvb.readFrontendTelemetry(app.io, tuner_index, 0) catch {
         reply.json(res, 503, "{\"error\":\"unable to read DVB frontend telemetry\"}");
         return;
@@ -76,7 +86,10 @@ fn tunerStatus(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
         app.allocator.free(pins);
     }
     const pin = blk: {
-        for (pins) |item| if (item.adapter_index == tuner_index and item.frontend_index == 0) break :blk item;
+        for (pins) |item| {
+            const place = pinPlace(app, item);
+            if (place.adapter_index == tuner_index and place.frontend_index == 0) break :blk item;
+        }
         break :blk null;
     };
     var out = std.Io.Writer.Allocating.init(res.arena);
@@ -163,7 +176,11 @@ fn setWarmPin(app: *App, req: *httpz.Request, res: *httpz.Response, adapter_inde
         reply.json(res, 400, "{\"error\":\"selected multiplex is outside the configured transmitter plan\"}");
         return;
     };
+    const key = app.tuners.snapshot(adapter_index, frontend_index).key;
+    // A tuner that is not plugged in must not keep its multiplex from others.
+    try forgetMissingPin(app, payload.multiplex_id, key.slice());
     _ = app.muxes.setWarmPin(.{ .adapter_index = adapter_index, .frontend_index = frontend_index }, .{
+        .tuner_key = key.slice(),
         .multiplex_id = multiplex.id,
         .multiplex_name = multiplex.name,
         .frequency_hz = multiplex.frequency_hz,
@@ -177,7 +194,7 @@ fn setWarmPin(app: *App, req: *httpz.Request, res: *httpz.Response, adapter_inde
         }
         return;
     };
-    app.db.setTunerPin(adapter_index, frontend_index, payload.multiplex_id, true) catch |err| {
+    app.db.setTunerPin(key.slice(), adapter_index, frontend_index, payload.multiplex_id, true) catch |err| {
         app.muxes.clearWarmPin(&app.mux_streams, .{ .adapter_index = adapter_index, .frontend_index = frontend_index });
         if (err == error.MultiplexAlreadyPinned) {
             reply.json(res, 409, "{\"error\":\"multiplex is already kept warm by another tuner\"}");
@@ -207,10 +224,103 @@ fn clearWarmPin(app: *App, res: *httpz.Response, adapter_index: u8, frontend_ind
     // Deletion is deliberately durable-first and idempotent. A USB device can
     // disappear after an operator creates a pin; they still need a way to
     // remove that startup intent without reconnecting the same hardware.
-    _ = try app.db.removeTunerPin(adapter_index, frontend_index);
+    // Without a tuner there, the pin meant is the one shown in its place.
+    const frontend = app.tuners.snapshot(adapter_index, frontend_index);
+    if (frontend.present) {
+        _ = try app.db.removeTunerPin(frontend.key.slice());
+        // A pin made before tuners had keys, on a tuner plugged in since.
+        var position: [40]u8 = undefined;
+        _ = try app.db.removeTunerPin(dvb.positionKey(&position, adapter_index, frontend_index));
+    } else {
+        const pins = try app.db.listTunerPins();
+        defer {
+            for (pins) |pin| pin.deinit(app.allocator);
+            app.allocator.free(pins);
+        }
+        for (pins) |pin| {
+            const place = pinPlace(app, pin);
+            if (place.adapter_index == adapter_index and place.frontend_index == frontend_index) _ = try app.db.removeTunerPin(pin.tuner_key);
+        }
+    }
     app.muxes.clearWarmPin(&app.mux_streams, .{ .adapter_index = adapter_index, .frontend_index = frontend_index });
     app.muxes.reconcile(&app.mux_streams);
     try sendTunerPins(app, res);
+}
+
+/// Where a pin's tuner is now, or was last seen.
+fn pinPlace(app: *App, pin: database.TunerPin) mux_control.Manager.FrontendId {
+    if (app.tuners.locate(pin.tuner_key)) |place| return .{ .adapter_index = place.adapter_index, .frontend_index = place.frontend_index };
+    return .{ .adapter_index = pin.adapter_index, .frontend_index = pin.frontend_index };
+}
+
+fn forgetMissingPin(app: *App, multiplex_id: []const u8, except_key: []const u8) !void {
+    const pins = try app.db.listTunerPins();
+    defer {
+        for (pins) |pin| pin.deinit(app.allocator);
+        app.allocator.free(pins);
+    }
+    for (pins) |pin| {
+        if (!std.mem.eql(u8, pin.multiplex_id, multiplex_id) or std.mem.eql(u8, pin.tuner_key, except_key)) continue;
+        if (app.muxes.forgetParked(pin.tuner_key)) _ = try app.db.removeTunerPin(pin.tuner_key);
+    }
+}
+
+const ModeRequest = struct { mode: []const u8 };
+
+/// How DVBZig may use a tuner. Disabling one in use lets its viewers finish.
+fn setMode(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
+    const session = guard.requireAdmin(app, req, res) orelse return;
+    const adapter_index = parseAdapterIndex(req, res) orelse return;
+    const frontend_index = parseFrontendIndex(req, res) orelse return;
+    const payload = (req.json(ModeRequest) catch null) orelse {
+        reply.json(res, 400, "{\"error\":\"mode must be shared, reserved or disabled\"}");
+        return;
+    };
+    const mode = std.meta.stringToEnum(dvb.TunerMode, payload.mode) orelse {
+        reply.json(res, 400, "{\"error\":\"mode must be shared, reserved or disabled\"}");
+        return;
+    };
+    const frontend = app.tuners.snapshot(adapter_index, frontend_index);
+    if (!frontend.present) {
+        reply.json(res, 404, "{\"error\":\"DVB frontend was not detected\"}");
+        return;
+    }
+    const key = frontend.key.slice();
+    try app.db.setTunerMode(key, if (mode == .shared) null else @tagName(mode));
+    if (!dvb.tuner_policy.set(app.io, key, mode)) {
+        try app.db.setTunerMode(key, null);
+        reply.json(res, 409, "{\"error\":\"too many tuners have a mode set\"}");
+        return;
+    }
+    log.info("{s} set adapter{d}/frontend{d} ({s}) to {t}", .{ session.userName(), adapter_index, frontend_index, key, mode });
+    app.devices.refreshNow();
+    app.muxes.reconcile(&app.mux_streams);
+    var out = std.Io.Writer.Allocating.init(res.arena);
+    try out.writer.print("{{\"mode\":\"{t}\"}}", .{mode});
+    reply.json(res, 200, out.written());
+}
+
+const LingerRequest = struct {
+    /// Null goes back to DVBZIG_TUNER_LINGER_SECONDS.
+    seconds: ?u32,
+};
+
+fn setLinger(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
+    const session = guard.requireAdmin(app, req, res) orelse return;
+    const payload = (req.json(LingerRequest) catch null) orelse {
+        reply.json(res, 400, "{\"error\":\"seconds must be a number from 0 to 3600, or null\"}");
+        return;
+    };
+    if (payload.seconds) |seconds| if (seconds > 3600) {
+        reply.json(res, 400, "{\"error\":\"seconds must be a number from 0 to 3600, or null\"}");
+        return;
+    };
+    try app.db.setTunerLingerSeconds(payload.seconds);
+    app.mux_streams.setLinger(payload.seconds orelse app.settings.tuner_linger_seconds);
+    log.info("{s} set the tuner linger to {d} s", .{ session.userName(), app.mux_streams.lingerSeconds() });
+    var out = std.Io.Writer.Allocating.init(res.arena);
+    try out.writer.print("{{\"linger_seconds\":{d}}}", .{app.mux_streams.lingerSeconds()});
+    reply.json(res, 200, out.written());
 }
 
 fn signalHistory(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
@@ -291,6 +401,7 @@ fn requireWarmPinFrontend(app: *App, res: *httpz.Response, adapter_index: u8, fr
     switch (try warmPinFrontendCapability(app, adapter_index, frontend_index)) {
         .ready => return true,
         .missing => reply.json(res, 404, "{\"error\":\"DVB frontend was not detected\"}"),
+        .disabled => reply.json(res, 409, "{\"error\":\"this tuner is disabled\"}"),
         .not_terrestrial => reply.json(res, 422, "{\"error\":\"DVB frontend does not support terrestrial DVB-T or DVB-T2\"}"),
         .missing_demux => reply.json(res, 422, "{\"error\":\"DVB frontend has no demux node for a warm MUX reader\"}"),
         .missing_dvr => reply.json(res, 422, "{\"error\":\"DVB frontend has no DVR node for a warm MUX reader\"}"),
@@ -305,6 +416,7 @@ fn warmPinFrontendCapability(app: *App, adapter_index: u8, frontend_index: u8) !
     app.releaseCompletedPins();
     const frontend = app.tuners.snapshot(adapter_index, frontend_index);
     if (!frontend.present) return .missing;
+    if (frontend.mode == .disabled) return .disabled;
     if (!frontend.terrestrial) return .not_terrestrial;
     if (!frontend.has_demux) return .missing_demux;
     if (!frontend.has_dvr) return .missing_dvr;
@@ -325,8 +437,9 @@ fn sendTunerPins(app: *App, res: *httpz.Response) !void {
         // `tuner_index` can only describe frontend 0. Emitting it for another
         // frontend would make an adapter-only reader silently target the wrong
         // device, so frontend-aware records omit that compatibility field.
-        try writer.print("{{\"adapter_index\":{d},\"frontend_index\":{d}", .{ pin.adapter_index, pin.frontend_index });
-        if (legacyTunerIndex(pin.adapter_index, pin.frontend_index)) |tuner_index| {
+        const place = pinPlace(app, pin);
+        try writer.print("{{\"adapter_index\":{d},\"frontend_index\":{d}", .{ place.adapter_index, place.frontend_index });
+        if (legacyTunerIndex(place.adapter_index, place.frontend_index)) |tuner_index| {
             try writer.print(",\"tuner_index\":{d}", .{tuner_index});
         }
         try writer.writeAll(",\"multiplex_id\":");

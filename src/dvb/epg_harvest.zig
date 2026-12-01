@@ -5,10 +5,9 @@ const log = std.log.scoped(.dvb);
 const psi = @import("../psi.zig");
 const uapi = @import("uapi.zig");
 const configurePsiDemux = @import("demux.zig").configurePsiDemux;
-const enableNonblocking = @import("demux.zig").enableNonblocking;
 const readDvr = @import("demux.zig").readDvr;
 const discover = @import("frontend.zig").discover;
-const dvrPath = @import("frontend.zig").dvrPath;
+const dvr_node = @import("dvr.zig");
 const frontendPath = @import("frontend.zig").frontendPath;
 const frontendSupports = @import("frontend.zig").frontendSupports;
 const ScanObserver = @import("scanner.zig").ScanObserver;
@@ -87,9 +86,7 @@ pub const epg_max_poll_overruns: u8 = 8;
 /// summary carries on, on a different tuner, from the one that failed.
 pub fn refreshEpgOnFrontend(allocator: std.mem.Allocator, io: std.Io, adapter_index: u8, frontend_index: u8, targets: []const ScanTarget, observer: EpgObserver, summary: *EpgSummary) !void {
     if (targets.len == 0 or targets.len > max_scan_targets) return error.InvalidScanPlan;
-    const adapters = try discover(allocator, io);
-    defer allocator.free(adapters);
-    const tuner = findFrontend(adapters, adapter_index, frontend_index) orelse return error.NoUsableFrontend;
+    const tuner = try findFrontend(allocator, io, adapter_index, frontend_index) orelse return error.NoUsableFrontend;
     if (!frontendSupports(tuner.frontend, uapi.sys_dvbt) and !frontendSupports(tuner.frontend, uapi.sys_dvbt2)) return error.NoUsableFrontend;
 
     var path_buffer: [80]u8 = undefined;
@@ -158,11 +155,8 @@ fn harvestEitSchedule(allocator: std.mem.Allocator, io: std.Io, adapter_index: u
     var filters = configurePsiDemux(io, adapter_index, frontend_index) orelse return;
     defer filters.deinit(io);
 
-    var path_buffer: [80]u8 = undefined;
-    const path = try dvrPath(&path_buffer, adapter_index, frontend_index);
-    var dvr = std.Io.Dir.openFileAbsolute(io, path, .{}) catch return;
-    defer dvr.close(io);
-    enableNonblocking(&dvr);
+    const dvr = dvr_node.open(io, adapter_index, frontend_index) catch return;
+    defer dvr_node.close(io, adapter_index, frontend_index, dvr);
 
     var schedule = psi.EitSchedule.init(allocator);
     defer schedule.deinit();

@@ -5,6 +5,7 @@ const std = @import("std");
 const uapi = @import("uapi.zig");
 const SignalMetrics = @import("signal.zig").SignalMetrics;
 const readSignalMetrics = @import("signal.zig").readSignalMetrics;
+const tuner_policy = @import("tuner_policy.zig");
 
 pub const max_frontends = 8;
 pub const max_adapters = 32;
@@ -17,7 +18,7 @@ pub const Text = struct {
         return self.bytes[0..self.len];
     }
 
-    fn set(self: *Text, value: []const u8) void {
+    pub fn set(self: *Text, value: []const u8) void {
         const trimmed = std.mem.trim(u8, value, " \t\r\n");
         const length = @min(trimmed.len, self.bytes.len);
         @memcpy(self.bytes[0..length], trimmed[0..length]);
@@ -51,6 +52,9 @@ pub const Frontend = struct {
     delivery_system_count: u8 = 0,
     signal: SignalMetrics = .{},
     usb: UsbDevice = .{},
+    /// Which physical tuner this is, whatever number Linux gave it today.
+    key: Text = .{},
+    mode: tuner_policy.Mode = .shared,
 };
 
 pub const UsbDevice = struct {
@@ -68,34 +72,138 @@ pub const UsbDevice = struct {
 /// Discover Linux DVB adapters and collect read-only diagnostics. Frontend
 /// ioctls are best-effort: a usable device remains discoverable even if a
 /// driver does not implement one of the newer DVBv5 properties.
+///
+/// A disabled tuner is identified from sysfs and not opened.
 pub fn discover(allocator: std.mem.Allocator, io: std.Io) ![]Adapter {
+    const located = try locate(allocator, io);
+    defer allocator.free(located);
     var result: std.ArrayList(Adapter) = .empty;
     errdefer result.deinit(allocator);
-
-    var adapter_index: u8 = 0;
-    while (adapter_index < 32) : (adapter_index += 1) {
-        var adapter = Adapter{ .index = adapter_index };
-        var frontend_index: u8 = 0;
-        while (frontend_index < max_frontends) : (frontend_index += 1) {
-            var path_buffer: [80]u8 = undefined;
-            const path = try frontendPath(&path_buffer, adapter_index, frontend_index);
-            const file = std.Io.Dir.openFileAbsolute(io, path, .{}) catch continue;
-            var frontend = inspectFrontend(io, file, adapter_index, frontend_index);
-            file.close(io);
-            frontend.has_demux = nodeExists(io, adapter_index, frontend_index, "demux");
-            frontend.has_dvr = nodeExists(io, adapter_index, frontend_index, "dvr");
-            frontend.has_ca = nodeExists(io, adapter_index, frontend_index, "ca");
-            frontend.has_network = nodeExists(io, adapter_index, frontend_index, "net");
-            adapter.has_demux = adapter.has_demux or frontend.has_demux;
-            adapter.has_dvr = adapter.has_dvr or frontend.has_dvr;
-            adapter.has_network = adapter.has_network or frontend.has_network;
-            adapter.frontends[adapter.frontend_count] = frontend;
-            adapter.frontend_count += 1;
+    for (located) |item| {
+        const frontend = inspect(io, item) orelse continue;
+        if (result.items.len == 0 or result.items[result.items.len - 1].index != item.adapter_index) {
+            try result.append(allocator, .{ .index = item.adapter_index });
         }
-        if (adapter.frontend_count == 0) continue;
-        try result.append(allocator, adapter);
+        const adapter = &result.items[result.items.len - 1];
+        adapter.has_demux = adapter.has_demux or frontend.has_demux;
+        adapter.has_dvr = adapter.has_dvr or frontend.has_dvr;
+        adapter.has_network = adapter.has_network or frontend.has_network;
+        adapter.frontends[adapter.frontend_count] = frontend;
+        adapter.frontend_count += 1;
     }
     return result.toOwnedSlice(allocator);
+}
+
+/// Inspect one frontend the caller has already been given, leaving every other
+/// device alone.
+pub fn discoverFrontend(allocator: std.mem.Allocator, io: std.Io, adapter_index: u8, frontend_index: u8) !?Frontend {
+    const located = try locate(allocator, io);
+    defer allocator.free(located);
+    for (located) |item| if (item.adapter_index == adapter_index and item.frontend_index == frontend_index) return inspect(io, item);
+    return null;
+}
+
+/// A frontend node and what identifies the hardware behind it, found without
+/// opening it.
+const Located = struct {
+    adapter_index: u8,
+    frontend_index: u8,
+    usb: UsbDevice = .{},
+    pci_slot: Text = .{},
+    key: Text = .{},
+};
+
+fn locate(allocator: std.mem.Allocator, io: std.Io) ![]Located {
+    var result: std.ArrayList(Located) = .empty;
+    errdefer result.deinit(allocator);
+    for (0..max_adapters) |adapter| for (0..max_frontends) |frontend| {
+        const adapter_index: u8 = @intCast(adapter);
+        const frontend_index: u8 = @intCast(frontend);
+        if (!nodeExists(io, adapter_index, frontend_index, "frontend")) continue;
+        var item = Located{ .adapter_index = adapter_index, .frontend_index = frontend_index, .usb = usbDevice(io, adapter_index, frontend_index) };
+        if (item.usb.vendor_id.len == 0) item.pci_slot = pciSlot(io, adapter_index, frontend_index);
+        try result.append(allocator, item);
+    };
+    assignKeys(result.items);
+    return result.toOwnedSlice(allocator);
+}
+
+/// Name each physical tuner. A USB serial number is best, because it follows
+/// the stick to another port. Cheap sticks share one or have none, so those go
+/// by port. One device may present several adapters, told apart by order.
+fn assignKeys(items: []Located) void {
+    for (items) |*item| {
+        var buffer: [256]u8 = undefined;
+        const base = baseKey(&buffer, item.*, items);
+        if (base.len == 0) {
+            var plain: [40]u8 = undefined;
+            item.key.set(positionKey(&plain, item.adapter_index, item.frontend_index));
+            continue;
+        }
+        // Keys assigned so far belong to lower-numbered adapters.
+        var ordinal: u8 = 0;
+        var last: ?u8 = null;
+        for (items) |other| {
+            if (other.adapter_index >= item.adapter_index) break;
+            if (last == other.adapter_index) continue;
+            var other_buffer: [256]u8 = undefined;
+            if (!std.mem.eql(u8, baseKey(&other_buffer, other, items), base)) continue;
+            last = other.adapter_index;
+            ordinal += 1;
+        }
+        var key: [300]u8 = undefined;
+        item.key.set(std.fmt.bufPrint(&key, "{s}/{d}.{d}", .{ base, ordinal, item.frontend_index }) catch base);
+    }
+}
+
+fn baseKey(buffer: []u8, item: Located, all: []const Located) []const u8 {
+    const usb = &item.usb;
+    if (usb.vendor_id.len > 0) {
+        var serial = usableSerial(usb.serial.slice());
+        for (all) |*other| {
+            if (serial.len == 0) break;
+            const same_model = std.mem.eql(u8, other.usb.vendor_id.slice(), usb.vendor_id.slice()) and std.mem.eql(u8, other.usb.product_id.slice(), usb.product_id.slice());
+            if (!same_model or !std.mem.eql(u8, other.usb.serial.slice(), usb.serial.slice())) continue;
+            const same_port = std.mem.eql(u8, other.usb.bus.slice(), usb.bus.slice()) and std.mem.eql(u8, other.usb.port_path.slice(), usb.port_path.slice());
+            if (!same_port) serial = "";
+        }
+        if (serial.len > 0) return std.fmt.bufPrint(buffer, "usb:{s}:{s}:{s}", .{ usb.vendor_id.slice()[0..@min(4, usb.vendor_id.len)], usb.product_id.slice()[0..@min(4, usb.product_id.len)], serial }) catch "";
+        return std.fmt.bufPrint(buffer, "usb:{s}:{s}@{s}-{s}", .{ usb.vendor_id.slice()[0..@min(4, usb.vendor_id.len)], usb.product_id.slice()[0..@min(4, usb.product_id.len)], usb.bus.slice()[0..@min(8, usb.bus.len)], usb.port_path.slice()[0..@min(32, usb.port_path.len)] }) catch "";
+    }
+    if (item.pci_slot.len > 0) return std.fmt.bufPrint(buffer, "pci:{s}", .{item.pci_slot.slice()}) catch "";
+    return "";
+}
+
+/// "00000001" and the like are factory placeholders, not serial numbers.
+fn usableSerial(serial: []const u8) []const u8 {
+    if (std.mem.trimStart(u8, serial, "0").len < 4) return "";
+    return serial[0..@min(serial.len, 80)];
+}
+
+/// The key of a tuner known only by its number, as every pin was before tuners
+/// were identified by their hardware.
+pub fn positionKey(buffer: []u8, adapter_index: u8, frontend_index: u8) []const u8 {
+    return std.fmt.bufPrint(buffer, "adapter{d}/frontend{d}", .{ adapter_index, frontend_index }) catch unreachable;
+}
+
+fn inspect(io: std.Io, item: Located) ?Frontend {
+    const mode = tuner_policy.modeOf(io, item.key.slice());
+    var frontend = Frontend{ .index = item.frontend_index };
+    if (mode != .disabled) {
+        var path_buffer: [80]u8 = undefined;
+        const path = frontendPath(&path_buffer, item.adapter_index, item.frontend_index) catch return null;
+        const file = std.Io.Dir.openFileAbsolute(io, path, .{}) catch return null;
+        defer file.close(io);
+        frontend = inspectFrontend(file, item.frontend_index);
+    }
+    frontend.usb = item.usb;
+    frontend.key = item.key;
+    frontend.mode = mode;
+    frontend.has_demux = nodeExists(io, item.adapter_index, item.frontend_index, "demux");
+    frontend.has_dvr = nodeExists(io, item.adapter_index, item.frontend_index, "dvr");
+    frontend.has_ca = nodeExists(io, item.adapter_index, item.frontend_index, "ca");
+    frontend.has_network = nodeExists(io, item.adapter_index, item.frontend_index, "net");
+    return frontend;
 }
 
 /// Open a frontend the way tuning does, read-write, and close it again. Linux
@@ -117,7 +225,7 @@ pub fn frontendSupports(frontend: Frontend, delivery_system: u8) bool {
     return false;
 }
 
-fn inspectFrontend(io: std.Io, file: std.Io.File, adapter_index: u8, frontend_index: u8) Frontend {
+fn inspectFrontend(file: std.Io.File, frontend_index: u8) Frontend {
     var frontend = Frontend{ .index = frontend_index };
     var info: uapi.FrontendInfo = std.mem.zeroes(uapi.FrontendInfo);
     if (std.posix.errno(std.os.linux.ioctl(file.handle, uapi.fe_get_info, @intFromPtr(&info))) == .SUCCESS) {
@@ -130,7 +238,6 @@ fn inspectFrontend(io: std.Io, file: std.Io.File, adapter_index: u8, frontend_in
     }
     queryDvbV5Properties(file, &frontend);
     frontend.signal = readSignalMetrics(file);
-    frontend.usb = usbDevice(io, adapter_index, frontend_index);
     return frontend;
 }
 
@@ -174,6 +281,18 @@ fn sysfsValue(io: std.Io, adapter_index: u8, frontend_index: u8, name: []const u
     var value = Text{};
     value.set(buffer[0..length]);
     return value;
+}
+
+fn pciSlot(io: std.Io, adapter_index: u8, frontend_index: u8) Text {
+    const uevent = sysfsValue(io, adapter_index, frontend_index, "uevent");
+    var lines = std.mem.tokenizeScalar(u8, uevent.slice(), '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "PCI_SLOT_NAME=")) continue;
+        var slot = Text{};
+        slot.set(line["PCI_SLOT_NAME=".len..]);
+        return slot;
+    }
+    return .{};
 }
 
 /// Existence, not availability. Opening the node to find out was wrong twice
@@ -232,4 +351,40 @@ test "node probing reports existence without opening the node" {
     // /dev/null cannot stand in for a DVB node, but the probe must only care
     // whether the path exists.
     try std.testing.expect(!nodeExists(std.testing.io, 31, 7, "definitely-not-a-node"));
+}
+
+fn testUsb(adapter_index: u8, serial: []const u8, port: []const u8) Located {
+    var item = Located{ .adapter_index = adapter_index, .frontend_index = 0 };
+    item.usb.vendor_id.set("045e");
+    item.usb.product_id.set("02d5");
+    item.usb.serial.set(serial);
+    item.usb.bus.set("3");
+    item.usb.port_path.set(port);
+    return item;
+}
+
+test "a tuner keeps its key when Linux renumbers it or it moves port" {
+    var before = [_]Located{ testUsb(0, "000817280615", "1"), testUsb(1, "006432220515", "2") };
+    var after = [_]Located{ testUsb(0, "006432220515", "4"), testUsb(1, "000817280615", "1") };
+    assignKeys(&before);
+    assignKeys(&after);
+    try std.testing.expectEqualStrings("usb:045e:02d5:000817280615/0.0", before[0].key.slice());
+    try std.testing.expectEqualStrings(before[0].key.slice(), after[1].key.slice());
+    try std.testing.expectEqualStrings(before[1].key.slice(), after[0].key.slice());
+}
+
+test "tuners with a placeholder or shared serial number go by port" {
+    var items = [_]Located{ testUsb(0, "00000001", "1"), testUsb(1, "ABCD1234", "2"), testUsb(2, "ABCD1234", "3") };
+    assignKeys(&items);
+    try std.testing.expectEqualStrings("usb:045e:02d5@3-1/0.0", items[0].key.slice());
+    try std.testing.expectEqualStrings("usb:045e:02d5@3-2/0.0", items[1].key.slice());
+    try std.testing.expectEqualStrings("usb:045e:02d5@3-3/0.0", items[2].key.slice());
+}
+
+test "two adapters on one stick get different keys, and unidentified ones go by number" {
+    var items = [_]Located{ testUsb(0, "ABCD1234", "1"), testUsb(1, "ABCD1234", "1"), .{ .adapter_index = 2, .frontend_index = 1 } };
+    assignKeys(&items);
+    try std.testing.expectEqualStrings("usb:045e:02d5:ABCD1234/0.0", items[0].key.slice());
+    try std.testing.expectEqualStrings("usb:045e:02d5:ABCD1234/1.0", items[1].key.slice());
+    try std.testing.expectEqualStrings("adapter2/frontend1", items[2].key.slice());
 }

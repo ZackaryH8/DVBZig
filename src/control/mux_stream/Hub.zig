@@ -51,6 +51,8 @@ psi_ready: bool = false,
 idle_since_ms: ?i64 = null,
 /// Set to end a lingering hub now rather than at the end of its linger.
 release_now: bool = false,
+/// Its tuner is disabled: no new viewers, and no lingering or warm reader.
+draining: bool = false,
 source: ?dvb.MuxSource = null,
 history: ?[]u8 = null,
 history_start: usize = 0,

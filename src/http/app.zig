@@ -215,9 +215,24 @@ pub const App = struct {
                 log.info("named this instance \"{s}\" from DVBZIG_INSTANCE_NAME", .{name});
             }
         }
+        if (try app.db.tunerLingerSeconds()) |seconds| app.mux_streams.setLinger(seconds);
+        // Before anything looks at the hardware: a disabled tuner is not opened.
+        const modes = try app.db.listTunerModes();
+        defer {
+            for (modes) |item| item.deinit(allocator);
+            allocator.free(modes);
+        }
+        for (modes) |item| {
+            const mode = std.meta.stringToEnum(dvb.TunerMode, item.mode) orelse continue;
+            if (!dvb.tuner_policy.set(io, item.tuner_key, mode)) log.warn("too many tuners have a mode; {s} is left shared", .{item.tuner_key});
+        }
         try app.devices.start();
         const adapters = try app.devices.snapshot(allocator);
         defer allocator.free(adapters);
+        dvb.logDiagnostics(adapters);
+        for (adapters) |adapter| for (adapter.frontends[0..adapter.frontend_count]) |*frontend| {
+            try app.db.adoptTunerPin(frontend.key.slice(), adapter.index, frontend.index);
+        };
 
         // The device id must be stable across restarts or a client re-adopts
         // this tuner as a brand new DVR, so it is generated once and persisted.
@@ -253,6 +268,7 @@ pub const App = struct {
                 break :blk null;
             };
             app.muxes.restoreWarmPin(.{ .adapter_index = pin.adapter_index, .frontend_index = pin.frontend_index }, .{
+                .tuner_key = pin.tuner_key,
                 .multiplex_id = pin.multiplex_id,
                 .multiplex_name = pin.multiplex_name,
                 .frequency_hz = pin.frequency_hz,

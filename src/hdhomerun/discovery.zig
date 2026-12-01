@@ -171,7 +171,7 @@ pub const Responder = struct {
         var url_buffer: [96]u8 = undefined;
         const base_url = try std.fmt.bufPrint(&url_buffer, "http://{s}:{d}", .{ host, self.http_port });
 
-        const tuner_count = if (self.tuners) |manager| @max(manager.presentCount(), 1) else self.tuner_count;
+        const tuner_count = if (self.tuners) |manager| @max(manager.usableCount(), 1) else self.tuner_count;
         var reply_buffer: [256]u8 = undefined;
         const reply = try hdhomerun.buildReply(&reply_buffer, device_id, tuner_count, base_url);
         try socket.send(self.io, &message.from, reply);

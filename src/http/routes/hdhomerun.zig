@@ -57,7 +57,7 @@ fn baseUrl(app: *App, req: *httpz.Request, buffer: []u8) ![]const u8 {
 }
 
 fn tunerCount(app: *App) u8 {
-    return app.tuners.presentCount();
+    return app.tuners.usableCount();
 }
 
 fn discover(app: *App, req: *httpz.Request, res: *httpz.Response) !void {

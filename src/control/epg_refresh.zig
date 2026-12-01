@@ -237,6 +237,16 @@ pub const Manager = struct {
         }
         while (active_lease.*) |held| {
             if (self.cancelRequested()) return .cancelled;
+            if (self.muxes.tuners.snapshot(held.adapter_index, held.frontend_index).mode == .disabled) {
+                self.muxes.release(held);
+                active_lease.* = null;
+                if (role == .helper) return .yielded;
+                active_lease.* = self.acquireNext() orelse {
+                    self.noteError(error.TunerDisabled);
+                    return .failed;
+                };
+                continue;
+            }
             const index = self.takeTarget(self.muxes.tuners.snapshot(held.adapter_index, held.frontend_index).dvbt2) orelse return .done;
             var summary = dvb.EpgSummary{ .total = 1 };
             dvb.refreshEpgOnFrontend(std.heap.c_allocator, self.io, held.adapter_index, held.frontend_index, self.plan.slice()[index..][0..1], .{

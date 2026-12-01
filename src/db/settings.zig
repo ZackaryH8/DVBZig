@@ -117,6 +117,24 @@ pub fn seedInstanceName(self: Database, instance_name: []const u8) !bool {
     return c.sqlite3_changes(self.handle) > 0;
 }
 
+/// Null when the environment decides.
+pub fn tunerLingerSeconds(self: Database) !?u32 {
+    const statement = try self.prepare("SELECT tuner_linger_seconds FROM app_settings WHERE id = 1;");
+    defer _ = c.sqlite3_finalize(statement);
+    if (c.sqlite3_step(statement) != c.SQLITE_ROW) return error.DatabaseError;
+    if (c.sqlite3_column_type(statement, 0) == c.SQLITE_NULL) return null;
+    return @intCast(std.math.clamp(c.sqlite3_column_int(statement, 0), 0, 3600));
+}
+
+pub fn setTunerLingerSeconds(self: Database, seconds: ?u32) !void {
+    const statement = try self.prepare("UPDATE app_settings SET tuner_linger_seconds = ? WHERE id = 1;");
+    defer _ = c.sqlite3_finalize(statement);
+    if (seconds) |value| {
+        if (c.sqlite3_bind_int(statement, 1, @intCast(value)) != c.SQLITE_OK) return error.DatabaseError;
+    }
+    if (c.sqlite3_step(statement) != c.SQLITE_DONE) return error.DatabaseError;
+}
+
 pub fn updateTransmitterSites(self: Database, transmitter_site_one_key: ?[]const u8, transmitter_site_two_key: ?[]const u8) !void {
     const statement = try self.prepare("UPDATE app_settings SET transmitter_site_one_key = ?, transmitter_site_two_key = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1;");
     defer _ = c.sqlite3_finalize(statement);

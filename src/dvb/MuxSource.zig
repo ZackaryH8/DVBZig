@@ -5,12 +5,11 @@
 const std = @import("std");
 const uapi = @import("uapi.zig");
 const keepPinTuning = @import("PinnedMuxManager.zig").keepPinTuning;
-const enableNonblocking = @import("demux.zig").enableNonblocking;
 const max_live_pids = @import("demux.zig").max_live_pids;
 const readMuxBatch = @import("demux.zig").readMuxBatch;
 const startTransportStreamTap = @import("demux.zig").startTransportStreamTap;
 const demuxPath = @import("frontend.zig").demuxPath;
-const dvrPath = @import("frontend.zig").dvrPath;
+const dvr_node = @import("dvr.zig");
 const frontendPath = @import("frontend.zig").frontendPath;
 const ScanTarget = @import("tune.zig").ScanTarget;
 const tuneAndWaitForLock = @import("tune.zig").tuneAndWaitForLock;
@@ -37,8 +36,7 @@ pub fn open(io: std.Io, adapter_index: u8, frontend_index: u8, target: ScanTarge
     var path: [80]u8 = undefined;
     source.frontend = try std.Io.Dir.openFileAbsolute(io, try frontendPath(&path, adapter_index, frontend_index), .{ .mode = .read_write });
     if (!try tuneAndWaitForLock(io, source.frontend.?, target, .{ .context = null, .on_progress = keepPinTuning })) return error.NoSignalLock;
-    source.dvr = try std.Io.Dir.openFileAbsolute(io, try dvrPath(&path, adapter_index, frontend_index), .{});
-    enableNonblocking(&source.dvr.?);
+    source.dvr = try dvr_node.open(io, adapter_index, frontend_index);
     _ = source.tryEnableAllPids();
     return source;
 }
@@ -52,9 +50,7 @@ pub fn open(io: std.Io, adapter_index: u8, frontend_index: u8, target: ScanTarge
 pub fn openPinned(io: std.Io, adapter_index: u8, frontend_index: u8) !MuxSource {
     var source = MuxSource{ .io = io, .adapter_index = adapter_index, .frontend_index = frontend_index };
     errdefer source.deinit();
-    var path: [80]u8 = undefined;
-    source.dvr = try std.Io.Dir.openFileAbsolute(io, try dvrPath(&path, adapter_index, frontend_index), .{});
-    enableNonblocking(&source.dvr.?);
+    source.dvr = try dvr_node.open(io, adapter_index, frontend_index);
     _ = source.tryEnableAllPids();
     return source;
 }
@@ -106,12 +102,13 @@ pub fn read(self: *MuxSource, output: []u8) !usize {
 }
 
 pub fn deinit(self: *MuxSource) void {
-    if (self.dvr) |file| file.close(self.io);
     if (self.all_pid_filter) |file| file.close(self.io);
     for (&self.filters) |*filter| {
         if (filter.*) |file| file.close(self.io);
         filter.* = null;
     }
+    // After the filters, so nothing more arrives in a handle that is kept.
+    if (self.dvr) |file| dvr_node.close(self.io, self.adapter_index, self.frontend_index, file);
     if (self.frontend) |file| file.close(self.io);
     self.* = undefined;
 }

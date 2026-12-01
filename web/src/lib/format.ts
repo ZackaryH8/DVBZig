@@ -125,6 +125,8 @@ export function tunerState(state: OperationalFrontendState | undefined): StateCo
       return { label: 'Reconnecting', tone: 'warning', description: 'Lost the signal and is trying to lock again.' };
     case 'releasing':
       return { label: 'Finishing', tone: 'neutral', description: 'Will be free once its last viewer stops watching.' };
+    case 'disabled':
+      return { label: 'Disabled', tone: 'neutral', description: 'Switched off here. DVBZig does not open it.' };
     case 'failed':
       return { label: 'Problem', tone: 'danger', description: 'Could not be made ready.' };
     case 'unavailable':

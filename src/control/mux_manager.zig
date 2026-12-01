@@ -36,11 +36,15 @@ pub const Manager = struct {
         scanning,
         recovering,
         releasing,
+        /// Switched off by the operator and no longer in use.
+        disabled,
         failed,
         unavailable,
     };
 
     pub const Pin = struct {
+        /// The physical tuner it belongs to; empty ties it to its number.
+        tuner_key: []const u8 = "",
         multiplex_id: []const u8,
         multiplex_name: []const u8,
         frequency_hz: u32,
@@ -62,6 +66,9 @@ pub const Manager = struct {
         scan_eligible: bool,
         /// Another program has the device open, so DVBZig cannot use it.
         in_use_elsewhere: bool,
+        mode: dvb.TunerMode,
+        /// The state of a reserved tuner's hold on its stream output.
+        hold: dvb.dvr.Hold = .none,
         state: State,
         desired_pin: bool,
         release_requested: bool,
@@ -98,6 +105,7 @@ pub const Manager = struct {
     };
 
     const Intent = struct {
+        tuner_key: dvb.Text = .{},
         desired: bool = false,
         release_requested: bool = false,
         multiplex_id: [96]u8 = @splat(0),
@@ -122,6 +130,8 @@ pub const Manager = struct {
     // locks; this prevents a release from racing a new warm-reader action.
     operation_mutex: std.Io.Mutex = .init,
     intents: [dvb.max_adapters][dvb.max_frontends]Intent = @splat(@splat(.{})),
+    /// Pins whose tuner is missing while another has taken its number.
+    parked: [32]?Intent = @splat(null),
     revision_counter: u64 = 0,
     /// Extra tuners a guide job holds and would give up, and how many of them
     /// viewers are waiting for.
@@ -209,7 +219,34 @@ pub const Manager = struct {
     /// as failed rather than being silently deleted from the operator's setup.
     pub fn restoreWarmPin(self: *Manager, id: FrontendId, pin: Pin) void {
         if (!valid(id)) return;
+        // Pins are restored in stored order, which may no longer be where the
+        // tuners are, so each goes to its tuner rather than its old number.
+        if (pin.tuner_key.len > 0) {
+            if (self.tuners.locate(pin.tuner_key)) |place| {
+                self.restoreAt(.{ .adapter_index = place.adapter_index, .frontend_index = place.frontend_index }, pin);
+                return;
+            }
+            if (self.tuners.snapshot(id.adapter_index, id.frontend_index).present or self.hasDesiredIntent(id)) {
+                self.park(pin);
+                return;
+            }
+        }
+        self.restoreAt(id, pin);
+    }
+
+    /// Hold a pin until its tuner is plugged in.
+    fn park(self: *Manager, pin: Pin) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (&self.parked) |*item| if (item.* == null) {
+            item.* = intentFor(pin, true);
+            return;
+        };
+    }
+
+    fn restoreAt(self: *Manager, id: FrontendId, pin: Pin) void {
         self.rememberIntent(id, pin, true);
+        if (self.tuners.snapshot(id.adapter_index, id.frontend_index).mode == .disabled) return;
         if (pin.target == null) {
             self.setError(id, "MUX is outside the selected transmitter plan");
             return;
@@ -254,8 +291,11 @@ pub const Manager = struct {
         // A MUX kept tuned only because someone watched it recently must not
         // block a scan or a guide grab.
         const hubs = self.hubs orelse return null;
-        if (!hubs.reclaimLingering()) return null;
-        return self.tuners.acquireScanExcept(tried);
+        for (0..mux_stream.max_hubs) |_| {
+            if (!hubs.reclaimLingering(null, tried)) return null;
+            if (self.tuners.acquireScanExcept(tried)) |lease| return lease;
+        }
+        return null;
     }
 
     /// Claim a tuner that is idle right now, without taking one back from a
@@ -314,7 +354,11 @@ pub const Manager = struct {
         self.reconcile(hubs);
         const started_ms = std.Io.Clock.awake.now(self.io).toMilliseconds();
         var tried: std.StaticBitSet(dvb.max_adapters * dvb.max_frontends) = .initEmpty();
-        var reclaimed = false;
+        var reclaimed: u32 = 0;
+        if (!self.tuners.anyCanReceive(target.delivery_system) and !hubs.isServing(target.frequency_hz, target.delivery_system)) {
+            log.warn("no enabled tuner can receive {s}, needed for {f}", .{ dvb.deliverySystemName(target.delivery_system), logging.mhz(target.frequency_hz) });
+            return error.TuneFailed;
+        }
         var yield_deadline_ms: ?i64 = null;
         var last_error: ?anyerror = null;
         while (true) {
@@ -339,9 +383,9 @@ pub const Manager = struct {
                     }
                 },
                 .none => {
-                    if (!reclaimed and hubs.reclaimLingering()) {
+                    if (reclaimed < mux_stream.max_hubs and hubs.reclaimLingering(target.delivery_system, &tried)) {
                         log.info("every frontend was busy; released a lingering multiplex with no viewers to serve {f}", .{logging.mhz(target.frequency_hz)});
-                        reclaimed = true;
+                        reclaimed += 1;
                         continue;
                     }
                     const now_ms = std.Io.Clock.awake.now(self.io).toMilliseconds();
@@ -393,7 +437,7 @@ pub const Manager = struct {
             .draining, .saturated => {},
         }
         var candidates: [dvb.max_adapters * dvb.max_frontends]tuner.Manager.StreamFrontend = undefined;
-        const candidate_count = self.tuners.streamFrontends(&candidates);
+        const candidate_count = self.tuners.streamFrontends(target.delivery_system, &candidates);
         for (candidates[0..candidate_count]) |frontend| {
             if (tried.isSet(@as(usize, frontend.adapter_index) * dvb.max_frontends + frontend.frontend_index)) continue;
             if (!self.tuners.acquireStream(frontend.adapter_index, frontend.frontend_index)) continue;
@@ -406,6 +450,7 @@ pub const Manager = struct {
     /// retained pins after a reconnect, and retain a resident MUX reader once
     /// the RF watchdog has regained lock.
     pub fn reconcile(self: *Manager, hubs: *mux_stream.Manager) void {
+        self.relocateIntents();
         var adapter_index: u8 = 0;
         while (adapter_index < dvb.max_adapters) : (adapter_index += 1) {
             var frontend_index: u8 = 0;
@@ -418,6 +463,17 @@ pub const Manager = struct {
                 }
 
                 const intent = self.intentCopy(id);
+                const disabled = frontend.present and frontend.mode == .disabled;
+                hubs.setDraining(adapter_index, frontend_index, disabled);
+                // A disabled tuner keeps its pin but not its hardware: once
+                // its viewers have gone the watchdog lets go of the frontend.
+                // A watchdog left holding an unplugged device would block the
+                // pin from starting again when it returns.
+                if (keeper.holding_frontend and (!frontend.present or (disabled and !hubs.snapshotFor(adapter_index, frontend_index).running))) {
+                    self.warm_keepers.release(adapter_index, frontend_index);
+                    continue;
+                }
+                if (disabled and !intent.release_requested) continue;
                 if (intent.desired and !keeper.holding_frontend and frontend.owner == .idle and frontend.present) {
                     self.startDesiredPin(id) catch |err| self.setError(id, @errorName(err));
                     continue;
@@ -450,10 +506,67 @@ pub const Manager = struct {
                 const keeper = self.warm_keepers.snapshot(adapter_index, frontend_index);
                 const hub = hubs.snapshotFor(adapter_index, frontend_index);
                 destination[count] = makeSnapshot(id, frontend, keeper, hub, intent);
+                destination[count].hold = dvb.dvr.holdOf(self.io, adapter_index, frontend_index);
                 count += 1;
             }
         }
         return destination[0..count];
+    }
+
+    /// Keep each pin with its physical tuner when Linux renumbers them.
+    fn relocateIntents(self: *Manager) void {
+        self.operation_mutex.lockUncancelable(self.io);
+        defer self.operation_mutex.unlock(self.io);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (&self.intents, 0..) |*adapter, adapter_index| for (adapter, 0..) |*intent, frontend_index| {
+            if (!intent.desired) continue;
+            const id = FrontendId{ .adapter_index = @intCast(adapter_index), .frontend_index = @intCast(frontend_index) };
+            if (self.belongs(id, intent.*)) continue;
+            const free = for (&self.parked) |*item| {
+                if (item.* == null) break item;
+            } else continue;
+            free.* = intent.*;
+            free.*.?.last_error_len = 0;
+            intent.* = .{};
+            self.warm_keepers.release(id.adapter_index, id.frontend_index);
+            self.revision_counter +|= 1;
+        };
+        for (&self.parked) |*item| {
+            const waiting = item.* orelse continue;
+            const place = self.tuners.locate(waiting.tuner_key.slice()) orelse continue;
+            const intent = &self.intents[place.adapter_index][place.frontend_index];
+            if (intent.desired or intent.release_requested) continue;
+            intent.* = waiting;
+            item.* = null;
+            self.revision_counter +|= 1;
+            log.info("the pin of {s} is now on adapter{d}/frontend{d}", .{ waiting.tuner_key.slice(), place.adapter_index, place.frontend_index });
+        }
+    }
+
+    /// Whether a pin is where its tuner is. One whose tuner is missing stays
+    /// where it was, shown as unavailable, unless another tuner is there.
+    fn belongs(self: *Manager, id: FrontendId, intent: Intent) bool {
+        const key = intent.tuner_key.slice();
+        if (key.len == 0) return true;
+        const frontend = self.tuners.snapshot(id.adapter_index, id.frontend_index);
+        if (!frontend.present) return self.tuners.locate(key) == null;
+        if (std.mem.eql(u8, frontend.key.slice(), key)) return true;
+        var position: [40]u8 = undefined;
+        return std.mem.eql(u8, key, dvb.positionKey(&position, id.adapter_index, id.frontend_index));
+    }
+
+    /// Forget a pin whose tuner is missing, so its multiplex can be pinned to
+    /// another. Returns false when that pin is not parked.
+    pub fn forgetParked(self: *Manager, tuner_key: []const u8) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (&self.parked) |*item| if (item.*) |waiting| {
+            if (!std.mem.eql(u8, waiting.tuner_key.slice(), tuner_key)) continue;
+            item.* = null;
+            return true;
+        };
+        return false;
     }
 
     fn startDesiredPin(self: *Manager, id: FrontendId) !void {
@@ -517,12 +630,17 @@ pub const Manager = struct {
     fn rememberIntent(self: *Manager, id: FrontendId, pin: Pin, desired: bool) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
+        self.intents[id.adapter_index][id.frontend_index] = intentFor(pin, desired);
+        self.revision_counter +|= 1;
+    }
+
+    fn intentFor(pin: Pin, desired: bool) Intent {
         var next = Intent{ .desired = desired, .target = pin.target, .frequency_hz = pin.frequency_hz, .bandwidth_hz = pin.bandwidth_hz };
+        next.tuner_key.set(pin.tuner_key);
         copyText(&next.multiplex_id, &next.multiplex_id_len, pin.multiplex_id);
         copyText(&next.multiplex_name, &next.multiplex_name_len, pin.multiplex_name);
         copyText(&next.delivery_system, &next.delivery_system_len, pin.delivery_system);
-        self.intents[id.adapter_index][id.frontend_index] = next;
-        self.revision_counter +|= 1;
+        return next;
     }
 
     fn forgetIntent(self: *Manager, id: FrontendId) void {
@@ -588,10 +706,11 @@ fn makeSnapshot(id: Manager.FrontendId, frontend: tuner.Manager.FrontendSnapshot
         .adapter_index = id.adapter_index,
         .frontend_index = id.frontend_index,
         .present = frontend.present,
-        .scan_eligible = frontend.present and frontend.terrestrial and frontend.has_demux and frontend.has_dvr,
+        .mode = frontend.mode,
+        .scan_eligible = frontend.present and frontend.mode != .disabled and frontend.terrestrial and frontend.has_demux and frontend.has_dvr,
         // Only while DVBZig is not using it itself: a lease that is serving
         // proves the other program let go before a re-check noticed.
-        .in_use_elsewhere = frontend.in_use_elsewhere and frontend.owner == .idle,
+        .in_use_elsewhere = frontend.in_use_elsewhere and frontend.owner == .idle and frontend.mode != .disabled,
         .state = .idle,
         .desired_pin = intent.desired,
         .release_requested = intent.release_requested,
@@ -617,6 +736,15 @@ fn makeSnapshot(id: Manager.FrontendId, frontend: tuner.Manager.FrontendSnapshot
     }
     if (!frontend.present) {
         result.state = .unavailable;
+    } else if (frontend.mode == .disabled) {
+        result.state = if (frontend.owner == .scan)
+            .scanning
+        else if (hub.client_count > 0)
+            .serving
+        else if (frontend.owner != .idle)
+            .releasing
+        else
+            .disabled;
     } else if (intent.release_requested) {
         result.state = if (hub.client_count > 0 or frontend.owner == .stream) .serving else .releasing;
     } else if (intent.desired) {
@@ -701,4 +829,99 @@ test "a yield is asked of each extra tuner at most once" {
     try std.testing.expect(manager.requestYield());
     manager.countYieldable(.released);
     try std.testing.expect(!manager.takeYieldRequest());
+}
+
+fn testAdapters(keys: []const []const u8, storage: []dvb.Adapter) []dvb.Adapter {
+    for (keys, storage[0..keys.len], 0..) |key, *adapter, index| {
+        adapter.* = .{ .index = @intCast(index), .frontend_count = 1, .has_demux = true, .has_dvr = true };
+        adapter.frontends[0] = .{ .legacy_type = 2, .has_demux = true, .has_dvr = true };
+        adapter.frontends[0].key.set(key);
+    }
+    return storage[0..keys.len];
+}
+
+test "pins follow their tuners when Linux swaps the numbers" {
+    var tuners = tuner.Manager.init(std.testing.io);
+    var storage: [2]dvb.Adapter = undefined;
+    tuners.reconcile(testAdapters(&.{ "usb:a", "usb:b" }, &storage));
+    var manager = Manager.init(std.testing.io, &tuners);
+    defer manager.deinit();
+    for ([_][]const u8{ "usb:a", "usb:b" }, 0..) |key, index| manager.rememberIntent(.{ .adapter_index = @intCast(index), .frontend_index = 0 }, .{
+        .tuner_key = key,
+        .multiplex_id = key,
+        .multiplex_name = key,
+        .frequency_hz = 482_000_000,
+        .bandwidth_hz = 8_000_000,
+        .delivery_system = "DVB-T",
+        .target = null,
+    }, true);
+    tuners.reconcile(testAdapters(&.{ "usb:b", "usb:a" }, &storage));
+    manager.relocateIntents();
+    try std.testing.expectEqualStrings("usb:b", manager.intents[0][0].tuner_key.slice());
+    try std.testing.expectEqualStrings("usb:a", manager.intents[1][0].tuner_key.slice());
+
+    // Tuner b is gone and a stranger has its number: the pin waits.
+    tuners.reconcile(testAdapters(&.{ "usb:c", "usb:a" }, &storage));
+    manager.relocateIntents();
+    try std.testing.expect(!manager.intents[0][0].desired);
+    try std.testing.expect(manager.intents[1][0].desired);
+    tuners.reconcile(testAdapters(&.{ "usb:b", "usb:a" }, &storage));
+    manager.relocateIntents();
+    try std.testing.expectEqualStrings("usb:b", manager.intents[0][0].tuner_key.slice());
+
+    // Both gone: each stays where it was, shown as unavailable.
+    tuners.reconcile(&.{});
+    manager.relocateIntents();
+    try std.testing.expect(manager.intents[0][0].desired and manager.intents[1][0].desired);
+}
+
+test "a disabled tuner keeps its pin but reports disabled" {
+    var tuners = tuner.Manager.init(std.testing.io);
+    var storage: [1]dvb.Adapter = undefined;
+    const adapters = testAdapters(&.{"usb:a"}, &storage);
+    adapters[0].frontends[0].mode = .disabled;
+    tuners.reconcile(adapters);
+    var manager = Manager.init(std.testing.io, &tuners);
+    defer manager.deinit();
+    var hubs = mux_stream.Manager.init(std.testing.allocator, std.testing.io, &tuners);
+    defer hubs.deinit();
+    manager.rememberIntent(.{ .adapter_index = 0, .frontend_index = 0 }, .{
+        .tuner_key = "usb:a",
+        .multiplex_id = "mux",
+        .multiplex_name = "mux",
+        .frequency_hz = 482_000_000,
+        .bandwidth_hz = 8_000_000,
+        .delivery_system = "DVB-T",
+        .target = null,
+    }, true);
+    manager.reconcile(&hubs);
+    var snapshots: [1]Manager.FrontendSnapshot = undefined;
+    const state = manager.snapshot(&hubs, &snapshots);
+    try std.testing.expectEqual(Manager.State.disabled, state[0].state);
+    try std.testing.expect(state[0].desired_pin);
+    try std.testing.expectEqualStrings("", state[0].errorMessage());
+}
+
+test "restoring pins whose tuners swapped numbers keeps both" {
+    var tuners = tuner.Manager.init(std.testing.io);
+    var storage: [3]dvb.Adapter = undefined;
+    const adapters = testAdapters(&.{ "usb:b", "usb:a", "usb:new" }, &storage);
+    for (adapters) |*adapter| adapter.frontends[0].mode = .disabled; // open no hardware here
+    tuners.reconcile(adapters);
+    var manager = Manager.init(std.testing.io, &tuners);
+    defer manager.deinit();
+    for ([_][]const u8{ "usb:a", "usb:b", "usb:gone" }, 0..) |key, index| manager.restoreWarmPin(.{ .adapter_index = @intCast(index), .frontend_index = 0 }, .{
+        .tuner_key = key,
+        .multiplex_id = key,
+        .multiplex_name = key,
+        .frequency_hz = 482_000_000,
+        .bandwidth_hz = 8_000_000,
+        .delivery_system = "DVB-T",
+        .target = null,
+    });
+    try std.testing.expectEqualStrings("usb:b", manager.intents[0][0].tuner_key.slice());
+    try std.testing.expectEqualStrings("usb:a", manager.intents[1][0].tuner_key.slice());
+    try std.testing.expect(!manager.intents[2][0].desired);
+    try std.testing.expect(manager.forgetParked("usb:gone"));
+    try std.testing.expect(!manager.forgetParked("usb:gone"));
 }
