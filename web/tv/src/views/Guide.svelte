@@ -348,7 +348,7 @@
 									class:continues={slot.clipped_end}
 									class:began={slot.clipped_start}
 									class:tiny={slot.programme && fit(slot.programme.title, slot) === 'i'}
-									style="left: {slot.left}%; width: calc({slot.width}% - {slot.clipped_end ? '0px' : 'var(--rx-gap-x)'})"
+									style="left: {slot.left}%; width: calc({slot.width}% - {slot.clipped_end ? '0px' : 'var(--rx-gap-x)'}); --done: {Math.min(100, Math.max(0, ((rx.now - slot.from) / (slot.to - slot.from)) * 100))}%"
 									onclick={() => {
 										if (index === selectedRow && slot === selectedSlot && focus === 'grid') choose();
 										else {
@@ -557,7 +557,7 @@
 	}
 
 	/* ---- Standard look: channel and time columns on one 20cqw edge, rounded
-	   cells, and a thin line for now. ---- */
+	   cells, and the part already shown of what is on now filled in. ---- */
 	:global(.rx-stage[data-theme='standard']) .times { grid-template-columns: 20cqw minmax(0, 1fr); height: 4.4cqh; color: var(--rx-soft); }
 	:global(.rx-stage[data-theme='standard']) .day { padding: 0; font-size: 2.4cqh; font-weight: 500; color: #fff; }
 	:global(.rx-stage[data-theme='standard']) .day i { display: none; }
@@ -570,19 +570,8 @@
 	:global(.rx-stage[data-theme='standard']) .channel .logo { order: 9; margin-left: auto; }
 	:global(.rx-stage[data-theme='standard']) .row .cell { --cell-bg: var(--st-raised); padding: 0 0.9cqw; border-radius: var(--st-radius); overflow: hidden; }
 	:global(.rx-stage[data-theme='standard']) .cell .label { text-overflow: ellipsis; }
-	:global(.rx-stage[data-theme='standard']) .row .cell.now { --cell-bg: var(--st-raised-2); }
+	:global(.rx-stage[data-theme='standard']) .row .cell.now:not(.chosen) { background: linear-gradient(90deg, #2d3d5c var(--done), var(--st-raised-2) var(--done)); }
 	:global(.rx-stage[data-theme='standard']) .row .cell.chosen { --cell-bg: var(--st-focus); font-weight: 500; }
 	:global(.rx-stage[data-theme='standard']) .cell.began::before,
 	:global(.rx-stage[data-theme='standard']) .cell.continues::after { display: none; }
-	:global(.rx-stage[data-theme='standard']) .nowline {
-		display: block;
-		position: absolute;
-		top: 0;
-		bottom: 0;
-		left: calc(20cqw + (100% - 20cqw) * var(--at) / 100);
-		width: 0.16cqw;
-		z-index: 3;
-		background: var(--st-accent);
-		pointer-events: none;
-	}
 </style>

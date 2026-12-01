@@ -146,7 +146,7 @@
 
 <style>
 	.video { position: absolute; inset: 0; }
-	.shade { position: absolute; inset: 0; background: linear-gradient(180deg, #0b0e12e6 0%, #0b0e12a8 28%, #0b0e12cc 62%, #0b0e12f7 100%); }
+	.shade { position: absolute; inset: 0; background: linear-gradient(180deg, #0b0e12e0 0%, #0b0e1280 32%, #0b0e12a6 60%, #0b0e12f2 100%); }
 
 	.head { position: absolute; left: var(--rx-margin); right: var(--rx-right); top: 4cqh; display: flex; align-items: center; justify-content: space-between; height: 6cqh; }
 	.head .rx-mark { position: static; transform: none; font-size: 4.4cqh; }

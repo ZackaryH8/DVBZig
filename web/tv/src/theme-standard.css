@@ -89,6 +89,8 @@
 .rx-stage[data-theme='standard'] .rx-layout-guide .rx-intro { left: var(--rx-margin); top: 11.4cqh; width: 67cqw; height: 15.6cqh; }
 .rx-stage[data-theme='standard'] .rx-layout-guide .rx-intro h2 { margin-bottom: 0.5cqh; font-size: 3.2cqh; display: flex; white-space: nowrap; }
 .rx-stage[data-theme='standard'] .rx-layout-guide .rx-intro p { -webkit-line-clamp: 3; line-clamp: 3; }
+.rx-stage[data-theme='standard'] .rx-layout-guide .rx-intro:has(.rx-flags) p { -webkit-line-clamp: 2; line-clamp: 2; }
+.rx-stage[data-theme='standard'] .rx-intro .when-title .codes { align-self: center; color: var(--rx-soft); font-size: 2.2cqh; font-weight: 400; }
 
 /* ---- panel, tabs, rows --------------------------------------------------- */
 
@@ -135,7 +137,6 @@
 
 .rx-stage[data-theme='standard'] .rx-empty { margin: 3cqh 0; color: var(--rx-soft); }
 .rx-stage[data-theme='standard'] .rx-flag { border: 0; border-radius: 0.5cqh; background: var(--st-raised-2); line-height: 2.8cqh; }
-.rx-stage[data-theme='standard'] .rx-chosen .rx-star { color: inherit; }
 .rx-stage[data-theme='standard'] .rx-badge { width: 1.5cqh; height: 1.5cqh; background: #ef5a50; box-shadow: none; color: transparent; font-size: 0; vertical-align: 0.2cqh; }
 
 /* ---- coloured keys ------------------------------------------------------- */

@@ -25,15 +25,29 @@ sends the untouched transport stream: it never transcodes or remuxes.
   don't, so a channel whose only sound is Dolby plays without sound there.
   Freeview channels carry MP2 or AAC main sound.
 
-The look follows the classic British satellite-box guide:
+There are three looks, chosen in Settings → Look and remembered on each TV.
+
+**Standard** is DVBZig's own and imitates no receiver:
+- neutral charcoal, with a near-white block for whatever has focus and blue
+  for progress;
+- Home sits over the full-screen picture: sections along the top and a shelf
+  of channels that are on now along the bottom;
+- list pages keep the picture and details in a sidebar on the right;
+- the guide shows two hours, with the part already shown of each current
+  programme filled in.
+
+**Slyk** (the default) follows the classic British satellite-box guide:
 - deep blue glass with white type;
 - a yellow highlight that you move with the arrow keys;
 - the live picture in a mini TV at the top right;
 - genre tabs above a three-column, eight-row grid;
 - red, green, yellow and blue keys along the bottom.
 
-It uses the DVBZig name and wordmark, and no broadcaster's or platform's logos
-or fonts.
+**Slyk Q** is a newer glass style with the mini TV on the left. Its artwork comes
+from a community skin (see `web/tv/public/themes/q/LICENSE.md`).
+
+All three use the DVBZig name and wordmark, and no broadcaster's or platform's
+logos or fonts. Standard also ignores any font put in `fonts/local`.
 
 ## Screens
 
@@ -42,10 +56,10 @@ or fonts.
 | Live TV | start-up, BACK | Full-screen picture with the channel banner (now, next and a progress bar). The arrows browse a mini guide without changing channel. |
 | TV Guide | GUIDE (`G`) | Genre tabs (All Channels, HD, Favourites, Entertainment, Movies, Lifestyle, News, Sports, Kids, Radio) over a 90-minute grid. The mini TV keeps playing. |
 | Programme Info | SELECT on a future programme, `i` | The synopsis, plus options to watch, set a reminder or add a favourite. |
-| Home | HOME / MENU (`H`) | Big tabs for TV Guide, Planner, Search and Settings. |
+| Home | HOME / MENU (`H`) | TV Guide, Planner, Search, Favourites, Radio and Settings. Standard and Slyk Q also list what is on now. |
 | Planner | Home → Planner | Reminders, and choosing favourite channels. |
 | Search | Home → Search | An on-screen A–Z keypad (or a real keyboard) searches titles over the next seven days. |
-| Settings | Home → Settings | Banner time, 12/24-hour clock, subtitles, player and server details, sign out. |
+| Settings | Home → Settings | Look, banner time, 12/24-hour clock, subtitles, player and server details, sign out. |
 
 Favourites, reminders and preferences are kept on the TV itself, in local
 storage. A reminder pops up a minute before its programme and offers to switch
