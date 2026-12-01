@@ -30,6 +30,12 @@ const TICKS = 90000;
 const WRAP = 2 ** 33;
 /** How far ahead of the clock H.264 is handed to the decoder. */
 const DECODE_LEAD = TICKS * 0.6;
+/** A gap between animation frames this long (ms) means the tab was hidden or stalled. */
+const RESUME_GAP_MS = 500;
+/** After such a gap, hold the picture at most this long (ms) while the decoder catches up. */
+const CATCH_UP_MS = 2000;
+/** While catching up, a picture this late is not shown. */
+const CATCH_UP_LATE = TICKS * 0.25;
 
 const capabilities: HostPlayerCapabilities = {
 	platform: 'Web browser',
@@ -150,11 +156,17 @@ export class WasmBrowserPlayer implements HostPlayer {
 	private hasVideo = true;
 	private heardAudio = false;
 	private frame = 0;
+	/** When `present` last ran, to notice a hidden tab coming back; 0 before it has. */
+	private presentedAt = 0;
+	/** Late pictures are held back until this time; 0 when not catching up. */
+	private catchUpUntil = 0;
 
 	// HD (WebCodecs)
 	private avc: { decoder: VideoDecoder; codec: string; width: number; height: number } | null = null;
 	private pending: PendingUnit[] = [];
 	private waitingForKey = true;
+	/** Units were dropped ahead of `pending[0]`, a key: restart the decoder there. */
+	private restartAvc = false;
 	private lastAvcTime: number | null = null;
 	/** WebCodecs decoders for AAC and AC-3, one per audio track. */
 	private audioDecoders = new Map<number, AudioDecoderEntry>();
@@ -418,11 +430,24 @@ export class WasmBrowserPlayer implements HostPlayer {
 			if (!this.avc) return;
 		}
 		this.pending.push({ message, time, dts });
-		// Far behind (a hidden tab): drop everything and wait for the next key.
-		if (this.pending.length > 400) {
+		// Far behind (a hidden tab): keep only what follows the newest key.
+		if (this.pending.length > 400 && !this.skipToKey(Infinity)) {
 			this.pending = [];
 			this.waitingForKey = true;
+			this.restartAvc = true;
 		}
+	}
+
+	/** Drop the units before the newest key due by `clock`; false if there are none to drop. */
+	private skipToKey(clock: number): boolean {
+		for (let index = this.pending.length - 1; index > 0; index--) {
+			const unit = this.pending[index];
+			if (!unit.message.key || unit.dts > clock) continue;
+			this.pending.splice(0, index);
+			this.restartAvc = true;
+			return true;
+		}
+		return false;
 	}
 
 	private configureAvc(message: H264Message) {
@@ -472,6 +497,14 @@ export class WasmBrowserPlayer implements HostPlayer {
 			if (!due) break;
 			this.pending.shift();
 			try {
+				if (this.restartAvc) {
+					// Its reference pictures are from before the gap: start clean,
+					// exactly as when tuning.
+					this.restartAvc = false;
+					this.lastAvcTime = null;
+					avc.decoder.reset();
+					avc.decoder.configure({ codec: avc.codec, codedWidth: avc.width, codedHeight: avc.height });
+				}
 				avc.decoder.decode(new EncodedVideoChunk({ type: next.message.key ? 'key' : 'delta', timestamp: micros(next.time), data: next.message.data }));
 			} catch {
 				this.waitingForKey = true;
@@ -485,6 +518,7 @@ export class WasmBrowserPlayer implements HostPlayer {
 		if (this.avc && this.avc.decoder.state !== 'closed') this.avc.decoder.close();
 		this.avc = null;
 		this.lastAvcTime = null;
+		this.restartAvc = false;
 	}
 
 	// ---- AAC and AC-3 (WebCodecs) ------------------------------------------
@@ -608,6 +642,8 @@ export class WasmBrowserPlayer implements HostPlayer {
 		this.heardAudio = false;
 		this.pending = [];
 		this.waitingForKey = true;
+		this.presentedAt = 0;
+		this.catchUpUntil = 0;
 		this.closeAvc();
 		this.closeAudioDecoders();
 		this.audio.reset();
@@ -663,6 +699,14 @@ export class WasmBrowserPlayer implements HostPlayer {
 	private present(now: number) {
 		if (!this.hasVideo) return;
 		const clock = this.clock(now);
+		// Animation frames stop in a hidden tab while the sound plays on. Coming
+		// back, rejoin at the clock rather than fast-forwarding through the backlog.
+		if (this.presentedAt > 0 && now - this.presentedAt > RESUME_GAP_MS) {
+			this.catchUpUntil = now + CATCH_UP_MS;
+			this.shownAt = now;
+			if (clock !== null) this.skipToKey(clock);
+		}
+		this.presentedAt = now;
 		this.feedAvc(clock);
 		this.presentSubtitles(clock);
 		let next: Picture | null = null;
@@ -677,6 +721,15 @@ export class WasmBrowserPlayer implements HostPlayer {
 			}
 			// Far ahead of the clock means a timestamp jump: start again from here.
 			if (!next && this.queue.length && this.queue[0].time - clock > TICKS * 5 && !this.heardAudio) this.wall = null;
+		}
+		if (next && clock !== null && this.catchUpUntil > 0) {
+			if (this.shown && now < this.catchUpUntil && clock - next.time > CATCH_UP_LATE) {
+				next.release();
+				stats.framesDropped += 1;
+				next = null;
+			} else {
+				this.catchUpUntil = 0;
+			}
 		}
 		// Show the first picture straight away, before the clock catches up.
 		if (!next && !this.shown && this.queue.length) next = this.queue.shift()!;
