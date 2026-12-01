@@ -16,6 +16,7 @@
 		rx,
 		signOut,
 	} from './lib/receiver.svelte';
+	import { offerAppUpdate, watchAppUpdates } from './lib/updates.svelte';
 	import Guide from './views/Guide.svelte';
 	import Info from './views/Info.svelte';
 	import Live from './views/Live.svelte';
@@ -92,10 +93,15 @@
 		};
 	});
 
+	$effect(() => {
+		if (ready) offerAppUpdate();
+	});
+
 	onMount(() => {
 		restoreLocalState();
 		void establishSession();
 		const unsubscribe = player.subscribe(playbackEvent);
+		const unwatchUpdates = watchAppUpdates();
 		const hostRemote = (event: Event) => {
 			const command = (event as CustomEvent<unknown>).detail;
 			if (rx.user && isRemoteCommand(command)) handleCommand(command);
@@ -103,6 +109,7 @@
 		window.addEventListener('dvbzig-tv-remote', hostRemote);
 		return () => {
 			unsubscribe();
+			unwatchUpdates();
 			window.removeEventListener('dvbzig-tv-remote', hostRemote);
 		};
 	});

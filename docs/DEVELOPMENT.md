@@ -181,3 +181,26 @@ The first time the workflow publishes, GitHub creates the package as
 **private**. Make it public once, under the package's settings on GitHub
 (Package settings → Change visibility), or `docker compose pull` fails for
 everyone else.
+
+### Android TV app
+
+[`.github/workflows/android.yml`](../.github/workflows/android.yml) runs when a
+GitHub release is **published** (pushing a tag alone is not enough). It builds
+and signs the APK and attaches `dvbzig-tv.apk` and `dvbzig-tv.json` to the
+release. Installed apps update from the newest release's `dvbzig-tv.json`; a
+newest release without one simply offers no update. The version comes from
+`src/config.zig`.
+
+Once, before the first release with an APK, make the signing key and give it to
+GitHub as the script prints:
+
+```sh
+android/scripts/make_release_key.sh
+```
+
+Back up the key and its password somewhere safe. Android only accepts an update
+signed by the same key, so if it is lost everyone has to remove the app and
+install it again. Anyone who has it could sign an update, so never commit it.
+
+To attach the app to a release that already exists, run the workflow by hand
+with its tag. The tag must contain the app's update code.

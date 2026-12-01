@@ -44,10 +44,11 @@ import java.util.Collections;
  * bridge (protocol 1, see desktop/linux/README.md and docs/TV_APP.md).
  */
 @OptIn(markerClass = UnstableApi.class)
-public final class MainActivity extends Activity implements TvPlayer.Listener {
+public final class MainActivity extends Activity implements TvPlayer.Listener, Updater.Listener {
     private static final String TAG = "DVBZigTV";
     static final String EXTRA_SERVER = "server";
     private static final int REQUEST_SETUP = 1;
+    private static final int REQUEST_INSTALL = 2;
     /** How long OK or BACK must be held to count as a hold rather than a press. */
     private static final long HOLD_MS = 600;
 
@@ -55,11 +56,13 @@ public final class MainActivity extends Activity implements TvPlayer.Listener {
             + "  if (window.dvbzigTV || !window.DVBZigAndroid) return;\n"
             + "  const host = window.DVBZigAndroid;\n"
             + "  const listeners = new Set();\n"
+            + "  const updateListeners = new Set();\n"
             + "  const post = (message) => host.post(JSON.stringify(message));\n"
             + "  const markNative = () => document.documentElement.classList.add('dvbzig-native-video');\n"
             + "  if (document.documentElement) markNative();\n"
             + "  else document.addEventListener('DOMContentLoaded', markNative, { once: true });\n"
             + "  window.__dvbzigTVEvent = (event) => { for (const listener of listeners) listener(event); };\n"
+            + "  window.__dvbzigTVUpdate = (state) => { for (const listener of updateListeners) listener(state); };\n"
             + "  window.__dvbzigTVRemote = (command) => {\n"
             + "    window.dispatchEvent(new CustomEvent('dvbzig-tv-remote', { detail: command }));\n"
             + "  };\n"
@@ -78,6 +81,16 @@ public final class MainActivity extends Activity implements TvPlayer.Listener {
             + "    setVideoRect: (rect) => { post({ type: 'video-rect', rect }); return Promise.resolve(); },\n"
             + "    setSubtitles: (enabled) => { post({ type: 'subtitles', enabled: Boolean(enabled) }); return Promise.resolve(); },\n"
             + "    openHostSettings: () => { post({ type: 'host-settings' }); return Promise.resolve(); },\n"
+            + "    appUpdates: {\n"
+            + "      check: () => post({ type: 'update-check' }),\n"
+            + "      install: () => post({ type: 'update-install' }),\n"
+            + "      setAutomatic: (enabled) => post({ type: 'update-automatic', enabled: Boolean(enabled) }),\n"
+            + "      subscribe: (listener) => {\n"
+            + "        updateListeners.add(listener);\n"
+            + "        post({ type: 'update-state' });\n"
+            + "        return () => updateListeners.delete(listener);\n"
+            + "      },\n"
+            + "    },\n"
             + "    subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },\n"
             + "  };\n"
             + "})();\n";
@@ -88,6 +101,9 @@ public final class MainActivity extends Activity implements TvPlayer.Listener {
     private PlayerView video;
     private WebView web;
     private TvPlayer player;
+    private Updater updater;
+    /** Our own or Android's screen is over the app, so it has not been left. */
+    private boolean subScreen;
     private BundledUi bundled;
     private String origin;
     private ScriptHandler bridgeScript;
@@ -109,6 +125,7 @@ public final class MainActivity extends Activity implements TvPlayer.Listener {
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0);
         buildViews();
         player = new TvPlayer(this, video, this);
+        updater = Updater.get(this);
 
         String requested = Server.normalise(getIntent().getStringExtra(EXTRA_SERVER));
         if (requested != null) Server.save(this, requested);
@@ -223,12 +240,15 @@ public final class MainActivity extends Activity implements TvPlayer.Listener {
         Intent intent = new Intent(this, SetupActivity.class);
         if (origin != null) intent.putExtra(SetupActivity.EXTRA_CURRENT, origin);
         if (error != null) intent.putExtra(SetupActivity.EXTRA_ERROR, error);
+        subScreen = true;
         startActivityForResult(intent, REQUEST_SETUP);
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        subScreen = false;
+        if (requestCode == REQUEST_INSTALL) updater.promptClosed();
         if (requestCode != REQUEST_SETUP) return;
         String chosen = resultCode == RESULT_OK && data != null ? data.getStringExtra(EXTRA_SERVER) : null;
         if (chosen != null) {
@@ -294,6 +314,18 @@ public final class MainActivity extends Activity implements TvPlayer.Listener {
                 return;
             case "host-settings":
                 openSetup(null);
+                return;
+            case "update-state":
+                updater.publish();
+                return;
+            case "update-check":
+                updater.check();
+                return;
+            case "update-install":
+                updater.install();
+                return;
+            case "update-automatic":
+                updater.setAutomatic(message.optBoolean("enabled"));
                 return;
             default:
                 emit("error", "The TV app received an unknown player command.");
@@ -381,6 +413,22 @@ public final class MainActivity extends Activity implements TvPlayer.Listener {
             return;
         }
         web.evaluateJavascript("window.__dvbzigTVEvent?.(" + payload + ");", null);
+    }
+
+    @Override
+    public void onUpdateState(JSONObject state) {
+        web.evaluateJavascript("window.__dvbzigTVUpdate?.(" + state + ");", null);
+    }
+
+    @Override
+    public void onInstallPrompt(Intent prompt) {
+        try {
+            subScreen = true;
+            startActivityForResult(prompt, REQUEST_INSTALL);
+        } catch (RuntimeException unavailable) {
+            subScreen = false;
+            updater.promptFailed();
+        }
     }
 
     private void remote(String type, String value) {
@@ -515,6 +563,7 @@ public final class MainActivity extends Activity implements TvPlayer.Listener {
         web.onResume();
         if (resumeOnStart && currentRequest != null) startPlayback();
         resumeOnStart = false;
+        updater.start(this);
     }
 
     @Override
@@ -525,11 +574,13 @@ public final class MainActivity extends Activity implements TvPlayer.Listener {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         web.onPause();
         CookieManager.getInstance().flush();
+        updater.stop(!subScreen);
         super.onStop();
     }
 
     @Override
     protected void onDestroy() {
+        updater.detach(this);
         player.release();
         web.destroy();
         super.onDestroy();

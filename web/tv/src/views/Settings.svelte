@@ -2,6 +2,7 @@
 	import Page from '../components/Page.svelte';
 	import type { RemoteCommand } from '../lib/remote';
 	import { browserVideo, hostAudioDescription, hostSubtitles, nativeVideo, pipVideo, player, rx, setPreference, showAlert, signOut, themes } from '../lib/receiver.svelte';
+	import { appUpdate, appUpdateSummary, askToInstall, checkForAppUpdate, setAutomaticUpdates } from '../lib/updates.svelte';
 
 	interface Setting {
 		label: string;
@@ -16,6 +17,43 @@
 	const bannerChoices = [3, 5, 8, 15];
 	const hostServerPicker = nativeVideo && typeof window.dvbzigTV?.openHostSettings === 'function';
 	let index = $state(0);
+
+	function appUpdateSettings(): Setting[] {
+		const state = appUpdate.current;
+		if (!state) return [];
+		if (!state.enabled) {
+			return [
+				{
+					label: 'App version',
+					blurb: 'This copy of the app was not installed from a DVBZig release, so it does not update itself.',
+					value: state.version,
+					disabled: true,
+				},
+			];
+		}
+		const busy = state.status === 'checking' || state.status === 'downloading' || state.status === 'installing';
+		const ready = state.status === 'ready';
+		return [
+			{
+				label: 'App version',
+				blurb: ready
+					? `Version ${state.available} has been downloaded. Press SELECT to install it.`
+					: state.status === 'error'
+						? `${state.message ?? 'The update failed.'} Press SELECT to try again.`
+						: `You have version ${state.version}. Press SELECT to check for a newer one.`,
+				value: appUpdateSummary(state),
+				run: busy ? undefined : ready ? askToInstall : checkForAppUpdate,
+			},
+			{
+				label: 'Automatic updates',
+				blurb: state.installsQuietly
+					? 'Check daily on GitHub for a new version of this app, and install it when you leave the app.'
+					: 'Check daily on GitHub for a new version of this app, download it and offer to install it.',
+				value: state.automatic ? 'On' : 'Off',
+				step: () => setAutomaticUpdates(!state.automatic),
+			},
+		];
+	}
 
 	const settings = $derived<Setting[]>([
 		{
@@ -77,6 +115,7 @@
 			run: hostServerPicker ? () => void window.dvbzigTV?.openHostSettings?.() : undefined,
 			disabled: !hostServerPicker,
 		},
+		...appUpdateSettings(),
 		{
 			label: 'Sign out',
 			blurb: `Signed in as ${rx.user?.username ?? ''}. Signing out stops playback on this TV.`,
@@ -94,7 +133,13 @@
 		},
 	]);
 
-	const current = $derived(settings[index]);
+	const current = $derived(settings[Math.min(index, settings.length - 1)]);
+
+	// More settings than fit on some looks: keep the highlighted one in view.
+	let list: HTMLElement | undefined = $state();
+	$effect(() => {
+		list?.children[Math.min(index, settings.length - 1)]?.scrollIntoView({ block: 'nearest' });
+	});
 
 	export function handle(command: RemoteCommand): boolean {
 		switch (command.type) {
@@ -129,7 +174,7 @@
 		<p>{current.blurb}</p>
 	{/snippet}
 
-	<div class="list">
+	<div class="list" bind:this={list}>
 		{#each settings as setting, i (setting.label)}
 			<button
 				class="rx-row"
@@ -150,7 +195,7 @@
 </Page>
 
 <style>
-	.list { padding-top: 1cqh; }
+	.list { height: 100%; box-sizing: border-box; padding-top: 1cqh; overflow: hidden; }
 	.value { flex: 0 0 34cqw; justify-content: center; font-weight: 400; }
 	.value i { font-style: normal; margin: 0 0.8cqw; font-size: 2cqh; }
 </style>

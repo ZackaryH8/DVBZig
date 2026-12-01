@@ -108,6 +108,10 @@ The bridge (protocol version 1) is described in
 - Without a host, an ordinary browser plays live TV itself (see the top of
   this page).
 
+- `appUpdates` (`check`, `install`, `setAutomatic`, `subscribe`) is optional,
+  for a host that can update itself. The types are in
+  `web/tv/src/lib/player.ts`.
+
 A host must open `streamUrl` exactly as given, including its query, which lets
 the UI find out that an administrator ended the stream and show their message.
 Report `ended` or `error` when a stream stops; the UI does the rest.
@@ -148,6 +152,36 @@ There is no Android host in the repository yet. The intended shape:
   extension as a fallback.
 - **Subtitles:** Media3 decodes DVB bitmap subtitles. `setSubtitles` maps to
   enabling or disabling the text track in `TrackSelectionParameters`.
+
+### Updates
+
+The Android app in `android/` updates itself from this project's GitHub
+releases, not from the DVBZig server:
+
+- About 20 seconds after it starts, and daily while it runs, it fetches
+  `dvbzig-tv.json` from the newest release. Nothing about the viewer is sent.
+- A newer APK is downloaded and checked: SHA-256, package name, version, and
+  the same signing key as the installed app. Android checks the signature again.
+- On Android 11 and older, the TV UI offers the update and Android asks to
+  confirm it. The first time, Android also asks to allow DVBZig TV to install
+  apps, and may close the app when you do; open it again and choose the update
+  in Settings → App version.
+- On Android 12 and newer, once the app has updated itself the first time,
+  later updates install without asking shortly after you leave the app.
+- Settings → Automatic updates turns this off; Settings → App version checks by
+  hand.
+
+Only an APK signed with the release key updates itself. A debug build, or one
+built without the key, says so under App version. To move from one of those to
+a release, remove the app and install the release's `dvbzig-tv.apk` once.
+
+To try updates with a debug build, build two versions with
+`./gradlew assembleDebug -PupdateManifest=http://<address>/dvbzig-tv.json`,
+install the older and serve the newer with a matching manifest:
+
+```json
+{"versionCode": 49999, "versionName": "0.4.99", "minSdk": 24, "apk": "app-debug.apk", "sha256": "…", "size": 12345}
+```
 
 ## Developing
 

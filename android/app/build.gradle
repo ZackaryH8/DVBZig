@@ -25,6 +25,38 @@ def copyTvUi = tasks.register("copyTvUi", Sync) {
     }
 }
 
+// One version for the whole project: the server's, in src/config.zig. Android
+// compares the integer code, so 1.2.3 becomes 1020399 and 1.2.3-rc4 becomes
+// 1020304: a release candidate is older than its release.
+def projectVersion = {
+    def source = file("../../src/config.zig").text
+    def found = (source =~ /(?m)^pub const version = "([^"]+)";/)
+    if (!found.find()) throw new GradleException("No version in src/config.zig")
+    return found.group(1)
+}()
+def projectVersionCode = {
+    def parts = (projectVersion =~ /^(\d+)\.(\d+)\.(\d+)(?:-[A-Za-z]*\.?(\d+))?$/)
+    if (!parts.matches()) throw new GradleException("Cannot order version ${projectVersion}")
+    def number = { String text, int limit ->
+        def value = text.toInteger()
+        if (value >= limit) throw new GradleException("Version ${projectVersion} does not fit a version code")
+        return value
+    }
+    def build = parts.group(4) == null ? 99 : number(parts.group(4), 99)
+    return number(parts.group(1), 2000) * 1000000 + number(parts.group(2), 100) * 10000 + number(parts.group(3), 100) * 100 + build
+}()
+
+// The published APK must always be signed with the same key, or Android
+// refuses it as an update. The key is never in the repository: CI supplies it
+// through these variables (see docs/DEVELOPMENT.md).
+def releaseKeystore = System.getenv("DVBZIG_KEYSTORE")
+
+// Where the app looks for updates. Only a build signed with the release key
+// can install what is published there, so any other build has updates off
+// unless -PupdateManifest names a manifest of its own.
+def updateManifest = project.findProperty("updateManifest")
+def releaseManifest = "https://github.com/ZackaryH8/DVBZig/releases/latest/download/dvbzig-tv.json"
+
 android {
     namespace "io.github.zackaryh8.dvbzig.tv"
     compileSdk 36
@@ -33,17 +65,32 @@ android {
         applicationId "io.github.zackaryh8.dvbzig.tv"
         minSdk 24
         targetSdk 36
-        versionCode 1
-        versionName "0.1.1"
+        versionCode projectVersionCode
+        versionName projectVersion
+    }
+
+    signingConfigs {
+        if (releaseKeystore) {
+            release {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv("DVBZIG_KEYSTORE_PASSWORD")
+                keyAlias "dvbzig-tv"
+                keyPassword System.getenv("DVBZIG_KEYSTORE_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled true
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
-            // Signed with the local debug key so `build.sh release` installs
-            // without a keystore. Replace before publishing to a store.
-            signingConfig signingConfigs.debug
+            // Without the release key, sign with the local debug key so the
+            // build still installs; it just cannot update itself.
+            signingConfig releaseKeystore ? signingConfigs.release : signingConfigs.debug
+            buildConfigField "String", "UPDATE_MANIFEST", "\"${updateManifest ?: (releaseKeystore ? releaseManifest : "")}\""
+        }
+        debug {
+            buildConfigField "String", "UPDATE_MANIFEST", "\"${updateManifest ?: ""}\""
         }
     }
 
@@ -74,4 +121,10 @@ dependencies {
     // version must track media3.
     implementation "org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1"
     implementation "androidx.webkit:webkit:1.14.0"
+}
+
+// CI names the release after these.
+tasks.register("printVersion") {
+    def line = "${projectVersionCode} ${projectVersion}"
+    doLast { println line }
 }

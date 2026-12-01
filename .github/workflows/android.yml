@@ -1,0 +1,117 @@
+# Builds the Android TV app.
+#
+#   release published  -> signed APK and dvbzig-tv.json attached to the release
+#   pull request       -> built, not published
+#   run by hand        -> the same for an existing release's tag (re-attach)
+#
+# Installed apps look for updates in the newest release's dvbzig-tv.json, so
+# a release only reaches televisions once this has finished. Android accepts an
+# update only from the key that signed the installed app: see "Android TV app"
+# in docs/DEVELOPMENT.md for the two secrets this needs.
+name: Android TV app
+
+on:
+  release:
+    types: [published]
+  pull_request:
+    paths: ['android/**', 'web/tv/**', 'src/wasm/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach to, for example v0.4.0
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+
+env:
+  ZIG_VERSION: 0.16.0
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # attaches the files to the release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || github.ref }}
+          persist-credentials: false
+
+      - name: Tag matches the version in the source
+        if: env.TAG
+        run: |
+          source=$(sed -n 's/^pub const version = "\(.*\)";/\1/p' src/config.zig)
+          if [ "${TAG#v}" != "$source" ]; then
+            echo "::error::Tag $TAG does not match version \"$source\" in src/config.zig."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Install Zig
+        run: |
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
+
+      - name: Build the TV interface
+        run: |
+          zig build wasm
+          cd web
+          npm ci
+          npm run check:tv
+          npm run build:tv
+
+      - name: Build the app (not for release)
+        if: ${{ !env.TAG }}
+        working-directory: android
+        run: ./gradlew assembleRelease
+
+      - name: Build and sign the app
+        if: env.TAG
+        working-directory: android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          DVBZIG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$DVBZIG_KEYSTORE_PASSWORD" ]; then
+            echo "::error::The ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets are not set. See docs/DEVELOPMENT.md."
+            exit 1
+          fi
+          export DVBZIG_KEYSTORE="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$DVBZIG_KEYSTORE"' EXIT
+          printf %s "$KEYSTORE_BASE64" | base64 -d > "$DVBZIG_KEYSTORE"
+          ./gradlew assembleRelease
+
+      - name: Attach to the release
+        if: env.TAG
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r code name <<< "$(cd android && ./gradlew -q printVersion | tail -n 1)"
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/app-release.apk out/dvbzig-tv.apk
+          jq -n \
+            --argjson code "$code" --arg name "$name" \
+            --arg apk "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/dvbzig-tv.apk" \
+            --arg sha "$(sha256sum out/dvbzig-tv.apk | cut -d' ' -f1)" \
+            --argjson size "$(stat -c %s out/dvbzig-tv.apk)" \
+            '{versionCode: $code, versionName: $name, minSdk: 24, apk: $apk, sha256: $sha, size: $size}' > out/dvbzig-tv.json
+          cat out/dvbzig-tv.json
+          # The APK first: the app acts on the manifest as soon as it appears.
+          gh release upload "$TAG" out/dvbzig-tv.apk --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" out/dvbzig-tv.json --clobber --repo "$GITHUB_REPOSITORY"

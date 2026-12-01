@@ -83,6 +83,30 @@ export interface HostRemote {
 export type PlayerAvailability = 'available' | 'unavailable' | 'incompatible';
 export type PlayerBackend = 'native' | 'browser' | 'none';
 
+/** An app host's own version, and whether a newer one is available. */
+export interface HostUpdateState {
+	/** False when this build of the app cannot update itself. */
+	enabled: boolean;
+	version: string;
+	automatic: boolean;
+	status: 'idle' | 'checking' | 'downloading' | 'ready' | 'installing' | 'current' | 'error';
+	/** Percentage, while downloading. */
+	progress: number;
+	/** The app installs updates itself when it is not on screen, without asking. */
+	installsQuietly: boolean;
+	/** The version that is downloaded and ready to install. */
+	available?: string;
+	message?: string;
+}
+
+export interface HostAppUpdates {
+	check(): void;
+	install(): void;
+	setAutomatic(enabled: boolean): void;
+	/** Calls back with the current state straight away, then on every change. */
+	subscribe(listener: (state: HostUpdateState) => void): () => void;
+}
+
 export interface DvbzigTVHostBridge {
 	protocolVersion: number;
 	capabilities: HostPlayerCapabilities;
@@ -95,6 +119,8 @@ export interface DvbzigTVHostBridge {
 	setAudioDescription?(enabled: boolean): Promise<void> | void;
 	/** Optional: an app host's own screen for choosing the DVBZig server. */
 	openHostSettings?(): Promise<void> | void;
+	/** Optional: an app host that can update itself. */
+	appUpdates?: HostAppUpdates;
 	subscribe(listener: (event: PlaybackEvent) => void): (() => void) | void;
 }
 
