@@ -393,7 +393,7 @@ fn streamWorker(worker_value: StreamWorker) void {
     const activate_started = std.Io.Clock.awake.now(worker.io).toMilliseconds();
     const started = while (true) {
         const force = std.Io.Clock.awake.now(worker.io).toMilliseconds() - activate_started >= activate_cap_ms;
-        const result = worker.app.mux_streams.activate(worker.client, force) catch |err| {
+        const result = worker.app.mux_streams.activate(worker.client, worker.filter.service_id, force) catch |err| {
             totals.reason = if (err == error.StreamClosed) "its multiplex reader stopped before the first packet" else @errorName(err);
             return;
         };

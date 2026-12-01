@@ -470,7 +470,7 @@ pub const Manager = struct {
     /// multiplex (a fresh tune); the worker calls again shortly. `force`
     /// starts the client regardless, without silent-PID detection, for a
     /// source that never delivers.
-    pub fn activate(self: *Manager, handle: ClientHandle, force: bool) !?FastStart {
+    pub fn activate(self: *Manager, handle: ClientHandle, service_id: u16, force: bool) !?FastStart {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const client = getClient(self, handle) orelse return error.StreamClosed;
@@ -481,7 +481,7 @@ pub const Manager = struct {
         else
             false;
         if (hub.history != null and !covered and !force) return null;
-        const result = hub.primeFromHistory(client, covered);
+        const result = hub.primeFromHistory(client, service_id, covered);
         client.receiving = true;
         return result;
     }
@@ -795,7 +795,7 @@ test "a new client starts receiving only after its HTTP worker activates" {
     // its HTTP worker has had a chance to activate it.
     try std.testing.expect(manager.hubs[0].hasClients());
 
-    _ = try manager.activate(client, true);
+    _ = try manager.activate(client, 1, true);
     manager.publish(0, &batch);
     try std.testing.expectEqual(batch.len, manager.hubs[0].clients[client.client].used);
 
@@ -1002,7 +1002,7 @@ test "a client joining a running MUX starts at the oldest key frame that fits" {
     const client = manager.addClient(&manager.hubs[0], 0) orelse return error.TestUnexpectedResult;
     manager.hubs[0].clients[client.client].pmt_pid = 0x0100;
     manager.hubs[0].clients[client.client].setPids(&.{ 0x0000, 0x0100 });
-    const started = (try manager.activate(client, true)).?;
+    const started = (try manager.activate(client, 1, true)).?;
     try std.testing.expect(started.from_key_frame);
 
     var output: [packet_bytes * 16]u8 = undefined;
@@ -1032,11 +1032,11 @@ test "a fresh hub holds a client back until it has seen enough of the multiplex"
     manager.hubs[0].clients[client.client].setPids(&.{ 0x0000, 0x0100 });
 
     // Just tuned: not enough history to call any PID silent.
-    try std.testing.expect((try manager.activate(client, false)) == null);
+    try std.testing.expect((try manager.activate(client, 1, false)) == null);
     try std.testing.expect(!manager.hubs[0].clients[client.client].receiving);
 
     manager.hubs[0].history_started_ms = std.Io.Clock.awake.now(std.testing.io).toMilliseconds() - min_history_ms;
-    const started = (try manager.activate(client, false)).?;
+    const started = (try manager.activate(client, 1, false)).?;
     try std.testing.expectEqualSlices(u16, &.{0x0102}, started.silent());
     try std.testing.expect(!manager.hubs[0].clients[client.client].pid_set.isSet(0x0102));
     try std.testing.expect(manager.hubs[0].clients[client.client].pid_set.isSet(0x0101));

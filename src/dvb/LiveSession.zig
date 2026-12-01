@@ -47,7 +47,7 @@ pmt_continuity: u4 = 0,
 pub const max_omitted_pids = 8;
 
 pub fn sharedFilter(io: std.Io, service_id: u16, pmt_pid: u16) LiveSession {
-    var session = LiveSession{ .io = io, .adapter_index = 0, .frontend_index = 0, .service_id = service_id, .pmt_pid = pmt_pid, .raw_mux = true };
+    var session = LiveSession{ .io = io, .adapter_index = 0, .frontend_index = 0, .service_id = service_id, .pmt_pid = pmt_pid, .pmt = .{ .program_number = service_id }, .raw_mux = true };
     session.allowed_pids[0] = 0x0000;
     session.allowed_pids[1] = pmt_pid;
     session.allowed_count = 2;
@@ -79,7 +79,7 @@ pub fn pidGeneration(self: *const LiveSession) u32 {
 }
 
 pub fn open(io: std.Io, adapter_index: u8, frontend_index: u8, target: ScanTarget, service_id: u16, pmt_pid: u16) !LiveSession {
-    var session = LiveSession{ .io = io, .adapter_index = adapter_index, .frontend_index = frontend_index, .service_id = service_id, .pmt_pid = pmt_pid };
+    var session = LiveSession{ .io = io, .adapter_index = adapter_index, .frontend_index = frontend_index, .service_id = service_id, .pmt_pid = pmt_pid, .pmt = .{ .program_number = service_id } };
     errdefer session.deinit();
     var frontend_path: [80]u8 = undefined;
     session.frontend = try std.Io.Dir.openFileAbsolute(io, try frontendPath(&frontend_path, adapter_index, frontend_index), .{ .mode = .read_write });
@@ -153,7 +153,7 @@ pub fn filterPackets(self: *LiveSession, input: []const u8, output: []u8) !usize
 /// sent instead.
 fn writePmt(self: *LiveSession, output: []u8) usize {
     var section: [1024]u8 = undefined;
-    const source = self.pmt.bytes[0..self.pmt.section_length];
+    const source = self.pmt.section_bytes[0..self.pmt.section_length];
     const length = PmtCollector.rewriteSection(source, self.omitted_pids[0..self.omitted_count], &section) orelse return 0;
     const payload_first = psi.packet_size - 5;
     const payload_rest = psi.packet_size - 4;

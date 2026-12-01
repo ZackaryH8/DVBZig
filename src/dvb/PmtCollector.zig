@@ -12,6 +12,8 @@ const videoCodecFor = @import("video.zig").videoCodecFor;
 
 const PmtCollector = @This();
 
+/// The service whose PMT this is; null takes any.
+program_number: ?u16 = null,
 bytes: [4096]u8 = undefined,
 len: usize = 0,
 expected: ?usize = null,
@@ -23,9 +25,9 @@ version: u8 = 0,
 generation: u32 = 0,
 /// Every CRC-valid, applicable PMT section, changed or not.
 sections_seen: u32 = 0,
-/// Length of the section counted last in `sections_seen`. Until the next
-/// packet is fed, `bytes[0..section_length]` still holds it, so a filter can
-/// re-emit that exact repetition.
+/// The section counted last in `sections_seen`, so a filter can re-emit that
+/// exact repetition. A PMT section is at most 1024 bytes long.
+section_bytes: [1024]u8 = undefined,
 section_length: usize = 0,
 /// The service's media PIDs. Section-only data streams (see
 /// `carriesPlayerMedia`) are deliberately left out.
@@ -67,47 +69,59 @@ pub fn feedPacket(self: *PmtCollector, packet: []const u8) bool {
         if (offset > packet.len) self.resetAssembly();
         return false;
     }
-    if (packet[1] & 0x40 != 0) {
-        const pointer = packet[offset];
-        if (@as(usize, pointer) >= packet.len - offset) {
-            self.resetAssembly();
-            return false;
-        }
-        offset += @as(usize, pointer) + 1;
-        self.len = 0;
-        self.expected = null;
-    } else if (self.len == 0) {
+    if (packet[1] & 0x40 == 0) {
         // A continuation without its start cannot be placed.
+        return self.len != 0 and self.consume(packet[offset..]);
+    }
+    const start = offset + 1 + @as(usize, packet[offset]);
+    if (start >= packet.len) {
+        self.resetAssembly();
         return false;
     }
-    if (offset >= packet.len or self.len == self.bytes.len) return false;
-    const count = @min(packet.len - offset, self.bytes.len - self.len);
-    @memcpy(self.bytes[self.len .. self.len + count], packet[offset .. offset + count]);
-    self.len += count;
-    if (self.expected == null and self.len >= 3) {
-        // PMT carries section syntax and a CRC. Reject an invalid start
-        // immediately so the next repeated PMT can begin cleanly.
-        if (self.bytes[0] != 0x02 or self.bytes[1] & 0x80 == 0) {
-            self.resetAssembly();
-            return false;
-        }
-        self.expected = 3 + (@as(usize, self.bytes[1] & 0x0f) << 8) + self.bytes[2];
-        if (self.expected.? < 16 or self.expected.? > self.bytes.len) {
-            self.resetAssembly();
-            return false;
-        }
-    }
-    const expected = self.expected orelse return false;
-    if (self.len < expected) return false;
-    const changed = self.parse(expected);
+    // Up to where the pointer field points is the end of the section already
+    // under way; a new one starts there (EN 300 468 5.1.2).
+    var changed = self.len != 0 and self.consume(packet[offset + 1 .. start]);
     self.resetAssembly();
+    if (self.consume(packet[start..])) changed = true;
+    return changed;
+}
+
+/// Take in section bytes, parsing each section as it completes: one may
+/// follow directly on another.
+fn consume(self: *PmtCollector, bytes: []const u8) bool {
+    var changed = false;
+    var rest = bytes;
+    while (rest.len > 0) {
+        if (self.len == 0 and rest[0] == 0xff) break; // stuffing
+        const wanted = (self.expected orelse 3) - self.len;
+        const count = @min(wanted, rest.len);
+        @memcpy(self.bytes[self.len..][0..count], rest[0..count]);
+        self.len += count;
+        rest = rest[count..];
+        if (self.expected == null) {
+            if (self.len < 3) break;
+            const expected = 3 + (@as(usize, self.bytes[1] & 0x0f) << 8) + self.bytes[2];
+            if (expected > self.bytes.len) {
+                self.resetAssembly();
+                break;
+            }
+            self.expected = expected;
+        }
+        if (self.len < self.expected.?) continue;
+        // A section of another table is skipped whole.
+        if (self.bytes[0] == 0x02 and self.bytes[1] & 0x80 != 0 and self.parse(self.len)) changed = true;
+        self.resetAssembly();
+    }
     return changed;
 }
 
 fn parse(self: *PmtCollector, length: usize) bool {
-    if (length < 16 or length > self.len or psi.ts.crc32(self.bytes[0..length]) != 0) return false;
+    if (length < 16 or length > self.section_bytes.len or psi.ts.crc32(self.bytes[0..length]) != 0) return false;
     if (self.bytes[5] & 0x01 == 0) return false; // not yet applicable
+    // PMT sections of several services may share a PID.
+    if (self.program_number) |wanted| if (psi.ts.readU16(self.bytes[3..5]) != wanted) return false;
     self.sections_seen +%= 1;
+    @memcpy(self.section_bytes[0..length], self.bytes[0..length]);
     self.section_length = length;
     const version = (self.bytes[5] >> 1) & 0x1f;
     if (self.ready and version == self.version) return false;
@@ -169,6 +183,11 @@ fn addPid(self: *PmtCollector, pid: u16) void {
 fn resetAssembly(self: *PmtCollector) void {
     self.len = 0;
     self.expected = null;
+}
+
+/// Whether a section has been started and not yet finished.
+pub fn assembling(self: *const PmtCollector) bool {
+    return self.len != 0;
 }
 
 /// Whether `pid` is one of the service's audio streams.
@@ -317,4 +336,67 @@ test "a changed PMT replaces the published PID set" {
     try std.testing.expectEqual(@as(u8, 1), collector.version);
     try std.testing.expectEqual(@as(?u16, 0x0105), collector.video_pid);
     try std.testing.expectEqual(@as(u16, 0x0105), collector.pids[1]);
+}
+
+/// A 221-byte PMT section: too long for one packet.
+fn testLongSection(section: *[221]u8, program: u8, video_pid: u8) void {
+    section.* = @splat(0);
+    const head = [_]u8{ 0x02, 0xb0, 221 - 3, 0, program, 0xc1, 0, 0, 0xe1, video_pid, 0xf0, 0, 0x1b, 0xe1, video_pid, 0xf0, 200, 0x80, 198 };
+    @memcpy(section[0..head.len], &head);
+    std.mem.writeInt(u32, section[217..221], psi.ts.crc32(section[0..217]), .big);
+}
+
+/// Back-to-back sections, packed with no gap: the second starts in the packet
+/// in which the first ends.
+fn testPackedPackets(packets: *[3][psi.packet_size]u8, first: *const [221]u8, second: *const [221]u8) void {
+    const tail = 221 - 183;
+    const room = 183 - tail;
+    packets.* = @splat(@splat(0xff));
+    packets[0][0..5].* = .{ 0x47, 0x41, 0x00, 0x10, 0 };
+    @memcpy(packets[0][5..], first[0..183]);
+    packets[1][0..5].* = .{ 0x47, 0x41, 0x00, 0x11, tail };
+    @memcpy(packets[1][5..][0..tail], first[183..]);
+    @memcpy(packets[1][5 + tail ..], second[0..room]);
+    packets[2][0..4].* = .{ 0x47, 0x01, 0x00, 0x12 };
+    @memcpy(packets[2][4..][0 .. 221 - room], second[room..]);
+}
+
+test "EN 300 468 5.1.2: a section may end in the packet where the next starts" {
+    var section: [221]u8 = undefined;
+    testLongSection(&section, 1, 5);
+    var packets: [3][psi.packet_size]u8 = undefined;
+    testPackedPackets(&packets, &section, &section);
+    var collector = PmtCollector{};
+    try std.testing.expect(!collector.feedPacket(&packets[0]));
+    try std.testing.expect(collector.feedPacket(&packets[1]));
+    try std.testing.expect(collector.assembling());
+    // The finished section is still there to re-emit.
+    try std.testing.expectEqualSlices(u8, &section, collector.section_bytes[0..collector.section_length]);
+    try std.testing.expect(!collector.feedPacket(&packets[2]));
+    try std.testing.expectEqual(@as(u32, 2), collector.sections_seen);
+}
+
+test "a PMT PID shared by two services gives each its own" {
+    var first: [221]u8 = undefined;
+    var second: [221]u8 = undefined;
+    testLongSection(&first, 1, 5);
+    testLongSection(&second, 2, 9);
+    var packets: [3][psi.packet_size]u8 = undefined;
+    testPackedPackets(&packets, &first, &second);
+    for ([_]u16{ 1, 2 }, [_]u16{ 0x105, 0x109 }) |program, video_pid| {
+        var collector = PmtCollector{ .program_number = program };
+        for (&packets) |*packet| collector.feed(packet);
+        try std.testing.expectEqual(@as(u32, 1), collector.sections_seen);
+        try std.testing.expectEqual(@as(?u16, video_pid), collector.video_pid);
+    }
+}
+
+test "a section of another table ahead of the PMT is skipped" {
+    var pmt: [psi.packet_size]u8 = undefined;
+    makePmtPacket(&pmt, 0x0100, 0x0101);
+    var packet: [psi.packet_size]u8 = @splat(0xff);
+    packet[0..10].* = .{ 0x47, 0x41, 0x00, 0x10, 0, 0xc0, 0x30, 0x02, 0xaa, 0xbb };
+    @memcpy(packet[10..][0..21], pmt[5..26]);
+    var collector = PmtCollector{};
+    try std.testing.expect(collector.feedPacket(&packet));
 }

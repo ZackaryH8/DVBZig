@@ -107,14 +107,14 @@ pub fn historyPacket(self: *const Hub, index: usize) []const u8 {
 /// With `detect_silent`, audio PIDs that have no packet anywhere in the
 /// history are reported so the client's PMT can leave them out. Called with
 /// the manager lock held.
-pub fn primeFromHistory(self: *Hub, client: *Client, detect_silent: bool) FastStart {
+pub fn primeFromHistory(self: *Hub, client: *Client, service_id: u16, detect_silent: bool) FastStart {
     if (self.history == null or self.history_used < packet_bytes or client.used != 0) return .{};
     const count = self.history_used / packet_bytes;
     const pmt_pid = client.pmt_pid;
 
     // Forward pass: the latest PAT packet and the packets of the latest
     // complete PMT section.
-    var collector = dvb.PmtCollector{};
+    var collector = dvb.PmtCollector{ .program_number = service_id };
     var last_pat: ?usize = null;
     var pending: [8]usize = undefined;
     var pending_len: usize = 0;
@@ -130,7 +130,6 @@ pub fn primeFromHistory(self: *Hub, client: *Client, detect_silent: bool) FastSt
         if (pid == 0x0000 and packet[1] & 0x40 != 0) {
             last_pat = index;
         } else if (pid == pmt_pid) {
-            if (packet[1] & 0x40 != 0) pending_len = 0;
             if (pending_len < pending.len) {
                 pending[pending_len] = index;
                 pending_len += 1;
@@ -141,6 +140,15 @@ pub fn primeFromHistory(self: *Hub, client: *Client, detect_silent: bool) FastSt
                 @memcpy(pmt_packets[0..pending_len], pending[0..pending_len]);
                 pmt_len = pending_len;
                 pending_len = 0;
+            }
+            // A section starts in this packet, perhaps right after the end
+            // of the last one, so the packet belongs to the new one too.
+            if (packet[1] & 0x40 != 0) {
+                pending_len = 0;
+                if (collector.assembling()) {
+                    pending[0] = index;
+                    pending_len = 1;
+                }
             }
         }
     }
