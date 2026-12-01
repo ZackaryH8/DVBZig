@@ -36,12 +36,13 @@ export interface Preferences {
 	subtitles: boolean;
 	/// Mix in the spoken description of what is on screen, when a programme has it.
 	audioDescription: boolean;
-	/// The look: the classic 2014-era box, or the newer Q-style glass.
+	/// The look: DVBZig's own, the classic 2014-era box, or Q-style glass.
 	theme: Theme;
 }
 
-export type Theme = 'classic' | 'q';
+export type Theme = 'standard' | 'classic' | 'q';
 export const themes: { key: Theme; label: string }[] = [
+	{ key: 'standard', label: 'Standard' },
 	{ key: 'classic', label: 'Classic' },
 	{ key: 'q', label: 'Q' },
 ];

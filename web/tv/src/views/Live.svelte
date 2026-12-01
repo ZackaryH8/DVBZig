@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { type Entry } from '../../../src/lib/guide-grid';
+	import StandardBanner from '../components/StandardBanner.svelte';
 	import { pushDigit } from '../lib/digits.svelte';
 	import type { RemoteCommand } from '../lib/remote';
 	import {
@@ -238,7 +239,9 @@
 		<div class="nopicture" onclick={() => { if (rx.current && !switchToSecureAddress()) void tune(rx.current); }}><div class="box"><h1>{rx.endedByAdmin ? 'Stream ended' : 'No picture'}</h1><p>{rx.playbackError || 'This channel could not be played.'}</p>{#if !canSwitchToSecureAddress()}<p class="soft">Press SELECT to {rx.endedByAdmin ? 'watch again' : 'retry'}, or CH+ / CH− to change channel.</p>{/if}</div></div>
 	{/if}
 
-	{#if bannerVisible && channel && q}
+	{#if bannerVisible && channel && rx.prefs.theme === 'standard'}
+		<StandardBanner {channel} {shown} {following} label={label(shown)} {expanded} {browsingOther} />
+	{:else if bannerVisible && channel && q}
 		<!-- Q look: the Slyk Q skin's InfoBar (infobar1.png from y 724 over a
 		     black glass band from y 760). INFO adds its SecondInfoBar strip
 		     across the top with the service's technical details. -->

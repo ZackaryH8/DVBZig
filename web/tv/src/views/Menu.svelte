@@ -4,6 +4,7 @@
 	/// clock, then two rows of four picture tiles. The selected tile gets a
 	/// yellow frame.
 	import MiniTV from '../components/MiniTV.svelte';
+	import StandardHome from '../components/StandardHome.svelte';
 	import TopBar from '../components/TopBar.svelte';
 	import type { RemoteCommand } from '../lib/remote';
 	import { channelsIn, clock, guide, isRadio, pipVideo, rx, showAlert, signOut, watch, type Surface } from '../lib/receiver.svelte';
@@ -90,6 +91,10 @@
 
 	// ---- the Q look: a list down the left, an "On Now" wall on the right ----
 	const q = $derived(rx.prefs.theme === 'q');
+	const standard = $derived(rx.prefs.theme === 'standard');
+	let standardHome: { handle(command: RemoteCommand): boolean } | undefined = $state();
+	/// The Standard Home shows what is on now itself.
+	const standardItems = tiles.filter((tile) => tile.art !== 'now');
 	const NAV_ROWS = 6;
 	const WALL_COLS = 5;
 	let qFocus = $state<'nav' | 'wall'>('nav');
@@ -107,7 +112,7 @@
 		const tv = (list: ReturnType<typeof channelsIn>) => list.filter((channel) => !isRadio(channel));
 		const favourites = tv(channelsIn('favourites'));
 		const rest = tv(channelsIn('all')).filter((channel) => !favourites.includes(channel));
-		return [...favourites, ...rest].slice(0, 10).map((channel) => ({ channel, entry: guide.at(channel.id, rx.now) }));
+		return [...favourites, ...rest].slice(0, standard ? 24 : 10).map((channel) => ({ channel, entry: guide.at(channel.id, rx.now) }));
 	});
 
 	function handleQ(command: RemoteCommand): boolean {
@@ -159,6 +164,7 @@
 	}
 
 	export function handle(command: RemoteCommand): boolean {
+		if (standard) return standardHome?.handle(command) ?? false;
 		if (q) return handleQ(command);
 		switch (command.type) {
 			case 'up':
@@ -208,7 +214,9 @@
 	</svg>
 {/snippet}
 
-{#if q}
+{#if standard}
+	<StandardHome bind:this={standardHome} items={standardItems} {wall} />
+{:else if q}
 	<div class="rx-backdrop" class:has-hole={pipVideo}></div>
 	<div class="rx-rails" aria-hidden="true"></div>
 	<TopBar title="Home" />

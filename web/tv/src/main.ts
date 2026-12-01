@@ -4,6 +4,7 @@ import '@fontsource/source-sans-3/500.css';
 import '@fontsource/source-sans-3/700.css';
 import './app.css';
 import './theme-q.css';
+import './theme-standard.css';
 import TVApp from './TVApp.svelte';
 
 const target = document.querySelector('#app');

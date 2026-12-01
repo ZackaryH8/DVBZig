@@ -116,4 +116,10 @@
 	dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.6cqh 1.5cqw; margin: 0; font-size: 2.2cqh; }
 	dt { color: var(--rx-soft); }
 	dd { margin: 0; }
+
+	/* Standard: the synopsis over the choices, in one column. */
+	:global(.rx-stage[data-theme='standard']) .split { display: flex; flex-direction: column; }
+	:global(.rx-stage[data-theme='standard']) .options { order: 2; border: 0; }
+	:global(.rx-stage[data-theme='standard']) .details { flex: 0 0 auto; padding: 0 0 1cqh; }
+	:global(.rx-stage[data-theme='standard']) .details p { -webkit-line-clamp: 6; line-clamp: 6; font-size: 2.7cqh; }
 </style>

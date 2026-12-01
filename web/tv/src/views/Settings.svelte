@@ -20,7 +20,7 @@
 	const settings = $derived<Setting[]>([
 		{
 			label: 'Look',
-			blurb: 'Classic is the 2014-era box with yellow highlights. Q is the newer glass style with the mini TV on the left.',
+			blurb: 'Standard is DVBZig’s own plain look. Classic is the 2014-era box with yellow highlights. Q is the newer glass style with the mini TV on the left.',
 			value: themes.find((item) => item.key === rx.prefs.theme)?.label ?? 'Classic',
 			step: (direction) => {
 				const at = Math.max(0, themes.findIndex((item) => item.key === rx.prefs.theme));

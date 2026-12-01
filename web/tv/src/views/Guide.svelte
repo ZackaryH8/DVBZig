@@ -21,8 +21,9 @@
 	import { dayName, tvDate } from '../lib/time';
 
 	/// Three half-hour columns, as on the box: eight rows in the classic look,
-	/// ten under the corner picture in the Q look.
-	const SPAN = 90 * MINUTE;
+	/// ten under the corner picture in the Q look. Standard shows four columns.
+	const standard = $derived(rx.prefs.theme === 'standard');
+	const SPAN = $derived((standard ? 120 : 90) * MINUTE);
 	const q = $derived(rx.prefs.theme === 'q');
 	const ROWS = $derived(q ? 10 : 8);
 
@@ -41,6 +42,8 @@
 	const trackWidth = $derived(q ? viewportWidth * (1 - 0.2552) : viewportWidth * 0.71 - cqw * 0.9);
 
 	function fit(title: string, slot: Slot): string {
+		// The Standard look trims titles with an ordinary ellipsis, in CSS.
+		if (standard) return title;
 		if (!measure || !cellFont || !trackWidth) return title;
 		// Padding (2 × 0.7cqw) and the gap come off the box.
 		const badge = slot.programme && hasReminder(slot.programme.id) ? cqw * 2.2 : 0;
@@ -98,7 +101,7 @@
 		activeRow?.slots.find((slot) => selectedTime >= slot.from && selectedTime < slot.to) ?? activeRow?.slots[0] ?? null,
 	);
 	const programme = $derived(selectedSlot?.programme ?? null);
-	const columns = $derived([0, 1, 2].map((index) => windowStart + index * 30 * MINUTE));
+	const columns = $derived(Array.from({ length: SPAN / (30 * MINUTE) }, (_, index) => windowStart + index * 30 * MINUTE));
 	const onNow = $derived(Boolean(selectedSlot && selectedSlot.starts_at <= rx.now && selectedSlot.ends_at > rx.now));
 	/// Where "now" falls across the track, for the Q look's now-line.
 	const nowAt = $derived(rx.now >= windowStart && rx.now < windowEnd ? ((rx.now - windowStart) / SPAN) * 100 : null);
@@ -551,5 +554,35 @@
 		background: url('/tv/themes/q/timeline-now.png') 0 0 / 100% 100% no-repeat;
 		pointer-events: none;
 		z-index: 3;
+	}
+
+	/* ---- Standard look: channel and time columns on one 20cqw edge, rounded
+	   cells, and a thin line for now. ---- */
+	:global(.rx-stage[data-theme='standard']) .times { grid-template-columns: 20cqw minmax(0, 1fr); height: 4.4cqh; color: var(--rx-soft); }
+	:global(.rx-stage[data-theme='standard']) .day { padding: 0; font-size: 2.4cqh; font-weight: 500; color: #fff; }
+	:global(.rx-stage[data-theme='standard']) .day i { display: none; }
+	:global(.rx-stage[data-theme='standard']) .cols { grid-template-columns: repeat(4, 1fr); margin-right: 0; }
+	:global(.rx-stage[data-theme='standard']) .cols span { padding-left: 0.9cqw; font-size: 2.4cqh; font-variant-numeric: tabular-nums; }
+	:global(.rx-stage[data-theme='standard']) .row { --rx-arrow: 0px; grid-template-columns: 20cqw minmax(0, 1fr); }
+	:global(.rx-stage[data-theme='standard']) .row .channel { gap: 0.8cqw; margin-right: var(--rx-gap-x); padding: 0 0.6cqw 0 0; border: 0; background: none; color: var(--rx-soft); font-weight: 400; }
+	:global(.rx-stage[data-theme='standard']) .row.current .channel { color: #fff; font-weight: 500; }
+	:global(.rx-stage[data-theme='standard']) .channel b { flex-basis: 3.2cqw; }
+	:global(.rx-stage[data-theme='standard']) .channel .logo { order: 9; margin-left: auto; }
+	:global(.rx-stage[data-theme='standard']) .row .cell { --cell-bg: var(--st-raised); padding: 0 0.9cqw; border-radius: var(--st-radius); overflow: hidden; }
+	:global(.rx-stage[data-theme='standard']) .cell .label { text-overflow: ellipsis; }
+	:global(.rx-stage[data-theme='standard']) .row .cell.now { --cell-bg: var(--st-raised-2); }
+	:global(.rx-stage[data-theme='standard']) .row .cell.chosen { --cell-bg: var(--st-focus); font-weight: 500; }
+	:global(.rx-stage[data-theme='standard']) .cell.began::before,
+	:global(.rx-stage[data-theme='standard']) .cell.continues::after { display: none; }
+	:global(.rx-stage[data-theme='standard']) .nowline {
+		display: block;
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: calc(20cqw + (100% - 20cqw) * var(--at) / 100);
+		width: 0.16cqw;
+		z-index: 3;
+		background: var(--st-accent);
+		pointer-events: none;
 	}
 </style>
