@@ -94,7 +94,6 @@ const Mark = struct { offset: u64, pts: f64 };
 
 const DecodeError = error{Corrupt};
 
-
 const max_mb_rows = 128;
 const max_unit_bytes = 4 * 1024 * 1024;
 

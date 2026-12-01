@@ -412,11 +412,11 @@ fn ensureCertificates(allocator: std.mem.Allocator, io: std.Io, dir: []const u8)
         log.info("creating DVBZig's own certificate authority in {s}", .{dir});
         const subject = try std.fmt.allocPrint(arena, "/CN=DVBZig on {s}/O=DVBZig", .{host});
         try openssl(allocator, io, &.{
-            "openssl",          "req",              "-x509",                          "-new",
-            "-newkey",          "ec",               "-pkeyopt",                       "ec_paramgen_curve:P-256",
-            "-nodes",           "-keyout",          ca_key,                           "-out",
-            ca_crt,             "-days",            "3650",                           "-subj",
-            subject,            "-addext",          "basicConstraints=critical,CA:TRUE", "-addext",
+            "openssl",                               "req",     "-x509",                             "-new",
+            "-newkey",                               "ec",      "-pkeyopt",                          "ec_paramgen_curve:P-256",
+            "-nodes",                                "-keyout", ca_key,                              "-out",
+            ca_crt,                                  "-days",   "3650",                              "-subj",
+            subject,                                 "-addext", "basicConstraints=critical,CA:TRUE", "-addext",
             "keyUsage=critical,keyCertSign,cRLSign",
         });
         _ = std.os.linux.chmod(try arena.dupeZ(u8, ca_key), 0o600);
@@ -435,18 +435,16 @@ fn ensureCertificates(allocator: std.mem.Allocator, io: std.Io, dir: []const u8)
     const ext = path(arena, dir, "server.ext");
     try cwd.writeFile(io, .{ .sub_path = ext, .data = try std.fmt.allocPrint(arena, "subjectAltName={s}\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n", .{names}) });
     try openssl(allocator, io, &.{
-        "openssl", "req",                     "-new",   "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
-        "-keyout", server_key,                "-out",   csr,       "-subj",
-        try std.fmt.allocPrint(arena, "/CN={s}", .{host}),
+        "openssl", "req",      "-new", "-newkey", "ec",    "-pkeyopt",                                        "ec_paramgen_curve:P-256", "-nodes",
+        "-keyout", server_key, "-out", csr,       "-subj", try std.fmt.allocPrint(arena, "/CN={s}", .{host}),
     });
     _ = std.os.linux.chmod(try arena.dupeZ(u8, server_key), 0o600);
     var serial: [16]u8 = undefined;
     std.Io.random(io, &serial);
     serial[0] &= 0x7f;
     try openssl(allocator, io, &.{
-        "openssl", "x509",       "-req",   "-in",      csr,    "-CA", ca_crt, "-CAkey", ca_key,
-        "-set_serial", try std.fmt.allocPrint(arena, "0x{x}", .{&serial}), "-days", std.fmt.comptimePrint("{d}", .{leaf_days}), "-sha256",
-        "-extfile", ext,         "-out",   server_crt,
+        "openssl",     "x509",                                             "-req",  "-in",                                      csr,       "-CA",      ca_crt, "-CAkey", ca_key,
+        "-set_serial", try std.fmt.allocPrint(arena, "0x{x}", .{&serial}), "-days", std.fmt.comptimePrint("{d}", .{leaf_days}), "-sha256", "-extfile", ext,    "-out",   server_crt,
     });
     const leaf = try cwd.readFileAlloc(io, server_crt, arena, .limited(64 * 1024));
     const authority = try cwd.readFileAlloc(io, ca_crt, arena, .limited(64 * 1024));
