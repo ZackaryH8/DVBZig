@@ -235,7 +235,7 @@
 	{:else if rx.playback === 'error'}
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="nopicture" onclick={() => { if (rx.current && !switchToSecureAddress()) void tune(rx.current); }}><div class="box"><h1>No picture</h1><p>{rx.playbackError || 'This channel could not be played.'}</p>{#if !canSwitchToSecureAddress()}<p class="soft">Press SELECT to retry, or CH+ / CH− to change channel.</p>{/if}</div></div>
+		<div class="nopicture" onclick={() => { if (rx.current && !switchToSecureAddress()) void tune(rx.current); }}><div class="box"><h1>{rx.endedByAdmin ? 'Stream ended' : 'No picture'}</h1><p>{rx.playbackError || 'This channel could not be played.'}</p>{#if !canSwitchToSecureAddress()}<p class="soft">Press SELECT to {rx.endedByAdmin ? 'watch again' : 'retry'}, or CH+ / CH− to change channel.</p>{/if}</div></div>
 	{/if}
 
 	{#if bannerVisible && channel && q}

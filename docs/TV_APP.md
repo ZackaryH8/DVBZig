@@ -94,6 +94,10 @@ The bridge (protocol version 1) is described in
 - Without a host, an ordinary browser plays live TV itself (see the top of
   this page).
 
+A host must open `streamUrl` exactly as given, including its query, which lets
+the UI find out that an administrator ended the stream and show their message.
+Report `ended` or `error` when a stream stops; the UI does the rest.
+
 ## Android TV host
 
 There is no Android host in the repository yet. The intended shape:

@@ -421,11 +421,45 @@ pub const App = struct {
 
     /// Must be the final App access in a detached stream worker. App.deinit
     /// waits for this slot to clear before it tears down shared managers.
+    ///
+    /// The registry entry and the socket go together under one lock: freeing
+    /// the entry first would let a new stream take the slot and then lose its
+    /// own socket to this call.
     pub fn finishLiveStreamWorker(self: *App, handle: u16) void {
         if (handle >= streams.max_streams) return;
         self.stream_worker_mutex.lockUncancelable(self.io);
+        self.streams.finish(handle);
         self.stream_worker_sockets[handle] = null;
         self.stream_worker_mutex.unlock(self.io);
+    }
+
+    /// End one live stream. Its worker normally notices within milliseconds
+    /// and finishes the response cleanly. One blocked writing to a client that
+    /// has stopped reading cannot, so its socket is shut down instead.
+    /// Returns false when the stream had already ended.
+    pub fn endStream(self: *App, id: u64, message: []const u8) bool {
+        if (self.streams.requestStop(id, message) == null) return false;
+        if (self.streamGone(id)) return true;
+        self.stream_worker_mutex.lockUncancelable(self.io);
+        // Looked up again under the lock that `finishLiveStreamWorker` takes,
+        // so the slot still belongs to this stream.
+        if (self.streams.requestStop(id, message)) |handle| {
+            if (self.stream_worker_sockets[handle]) |stream| stream.shutdown(self.io, .both) catch {};
+        }
+        self.stream_worker_mutex.unlock(self.io);
+        _ = self.streamGone(id);
+        return true;
+    }
+
+    /// Wait briefly for a stream that was asked to end. The caller holds
+    /// `api_mutex`, so this must stay short.
+    fn streamGone(self: *App, id: u64) bool {
+        var waited: u32 = 0;
+        while (waited < 300) : (waited += 10) {
+            if (self.streams.find(id) == null) return true;
+            std.Io.sleep(self.io, std.Io.Duration.fromMilliseconds(10), .awake) catch return false;
+        }
+        return self.streams.find(id) == null;
     }
 
     fn stopLiveStreamWorkers(self: *App) void {

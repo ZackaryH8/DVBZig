@@ -11,6 +11,7 @@
 		nativeVideo,
 		player,
 		restoreLocalState,
+		playbackEvent,
 		retryCatalogue,
 		rx,
 		signOut,
@@ -94,11 +95,7 @@
 	onMount(() => {
 		restoreLocalState();
 		void establishSession();
-		const unsubscribe = player.subscribe((event) => {
-			if (event.request && rx.current && event.request.channelId !== rx.current.id) return;
-			rx.playback = event.state;
-			rx.playbackError = event.error?.message ?? '';
-		});
+		const unsubscribe = player.subscribe(playbackEvent);
 		const hostRemote = (event: Event) => {
 			const command = (event as CustomEvent<unknown>).detail;
 			if (rx.user && isRemoteCommand(command)) handleCommand(command);

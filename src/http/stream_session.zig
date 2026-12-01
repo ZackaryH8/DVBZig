@@ -221,6 +221,8 @@ pub fn openById(app: *App, req: *httpz.Request, res: *httpz.Response, channel_id
         return;
     };
     errdefer app.streams.finish(stream_handle);
+    // DVBZig's own TV app, which can tell its viewer why a stream ended.
+    if (req.query() catch null) |query| if (query.get("viewer")) |token| app.streams.noteViewer(stream_handle, token);
     if (served_by.len > 0) app.streams.noteServedBy(stream_handle, served_by.slice());
 
     try res.conn.blockingMode();
@@ -259,7 +261,6 @@ pub fn openById(app: *App, req: *httpz.Request, res: *httpz.Response, channel_id
         // normally: httpz must not try to write a response over a taken socket.
         app.finishLiveStreamWorker(stream_handle);
         app.mux_streams.leave(client);
-        app.streams.finish(stream_handle);
         worker.stream.close(worker.io);
         log.err("could not start \"{s}\" for {s}: unable to create the stream worker thread: {s}", .{ worker.label.slice(), worker.client_ip.slice(), @errorName(err) });
         return;
@@ -344,8 +345,9 @@ const SessionTotals = struct {
     continuity_errors: u64 = 0,
     /// Why the worker stopped, in words for the log.
     reason: []const u8 = "the stream worker stopped",
-    /// The client went away, rather than DVBZig ending the stream.
-    client_ended: bool = false,
+    /// The viewer left or an administrator ended the stream, rather than
+    /// DVBZig cutting it off.
+    routine: bool = false,
 };
 
 fn logSessionEnd(worker: *const StreamWorker, totals: *const SessionTotals) void {
@@ -362,9 +364,9 @@ fn logSessionEnd(worker: *const StreamWorker, totals: *const SessionTotals) void
         totals.continuity_errors,
         totals.reason,
     };
-    // A viewer closing the player is routine; DVBZig cutting a stream off is
-    // something to look at.
-    if (totals.client_ended) log.info(format, args) else log.warn(format, args);
+    // A viewer closing the player, or an administrator ending a stream, is
+    // routine; DVBZig cutting a stream off is something to look at.
+    if (totals.routine) log.info(format, args) else log.warn(format, args);
 }
 
 /// The longest a new client waits for its hub to collect history.
@@ -384,7 +386,6 @@ fn streamWorker(worker_value: StreamWorker) void {
     defer worker.stream.close(worker.io);
     defer worker.app.finishLiveStreamWorker(worker.stream_handle);
     defer worker.app.mux_streams.leave(worker.client);
-    defer worker.app.streams.finish(worker.stream_handle);
     var totals: SessionTotals = .{};
     defer logSessionEnd(&worker, &totals);
     // A freshly tuned hub needs a moment of history before the client's PMT
@@ -392,6 +393,7 @@ fn streamWorker(worker_value: StreamWorker) void {
     // source that never delivers is started anyway after the cap.
     const activate_started = std.Io.Clock.awake.now(worker.io).toMilliseconds();
     const started = while (true) {
+        if (worker.app.streams.stopRequested(worker.stream_handle)) return endCleanly(&worker, &totals);
         const force = std.Io.Clock.awake.now(worker.io).toMilliseconds() - activate_started >= activate_cap_ms;
         const result = worker.app.mux_streams.activate(worker.client, worker.filter.service_id, force) catch |err| {
             totals.reason = if (err == error.StreamClosed) "its multiplex reader stopped before the first packet" else @errorName(err);
@@ -425,6 +427,7 @@ fn streamWorker(worker_value: StreamWorker) void {
     var known_generation = worker.filter.pidGeneration();
     var first_byte = true;
     while (true) {
+        if (worker.app.streams.stopRequested(worker.stream_handle)) return endCleanly(&worker, &totals);
         const length = worker.app.mux_streams.read(worker.client, input) catch |err| {
             // The hub closes its clients when its reader stops: shutdown, a
             // retune for a scan, or the tuner failing or being unplugged.
@@ -465,10 +468,14 @@ fn streamWorker(worker_value: StreamWorker) void {
         // next broadcast random-access point.
         const frame = if (worker.chunked) frameChunk(output, header_room, selected_length) else payload;
         writeAll(worker.io, worker.stream, frame) catch {
+            totals.routine = true;
+            if (worker.app.streams.stopRequested(worker.stream_handle)) {
+                totals.reason = ended_by_administrator;
+                return;
+            }
             // Closing the player, or a client that stopped reading for the
             // 15 s send timeout (a TV asleep, a dropped Wi-Fi link).
             totals.reason = "the client disconnected or stopped reading";
-            totals.client_ended = true;
             return;
         };
         if (first_byte) {
@@ -490,6 +497,17 @@ fn streamWorker(worker_value: StreamWorker) void {
         totals.bytes += selected_length;
         totals.continuity_errors += errors;
     }
+}
+
+const ended_by_administrator = "ended by an administrator";
+
+/// Finish a stream an administrator ended. The terminating chunk tells the
+/// player this is the end of the stream rather than a dropped connection, which
+/// some players answer by reconnecting.
+fn endCleanly(worker: *const StreamWorker, totals: *SessionTotals) void {
+    totals.reason = ended_by_administrator;
+    totals.routine = true;
+    if (worker.chunked) writeAll(worker.io, worker.stream, "0\r\n\r\n") catch {};
 }
 
 /// Put the chunk-size line immediately before the payload that already sits

@@ -149,7 +149,11 @@ boundaries, and only commits a section after its MPEG-2 CRC32 validates.
   never touch the pin's reservation and reject new joins once a warm pin is
   releasing.
 - `src/control/streams.zig` — in-memory registry of live HTTP stream sessions (channel,
-  client IP, user agent, bytes, duration) for the admin `/api/streams` view.
+  client IP, user agent, bytes, duration) for the admin `/api/v1/streams` view. `POST /api/v1/streams/:id/end` ends one
+  (`App.endStream`): the worker sends the terminating chunk, or its socket is shut down if
+  it is blocked on a client that stopped reading. DVBZig TV tags its stream URL with
+  `?viewer=<random token>` and then asks `GET /api/v1/streams/notices/:token` why it stopped,
+  which is how an administrator's message reaches the screen.
 - `src/control/scan.zig` — one scan at a time, fixed-size `State` so the HTTP route can
   snapshot it safely, cancellation via the progress callback, and a **separate
   SQLite connection on `std.heap.c_allocator`** so a completed scan persists even

@@ -112,6 +112,7 @@ export const viewerApi = {
 			body: JSON.stringify({ username, password }),
 		}),
 	logout: () => request<void>(`${V1}/auth/logout`, { method: 'POST' }),
+	streamNotice: (viewer: string) => request<{ ended: boolean; message: string }>(`${V1}/streams/notices/${viewer}`),
 	channels: () => request<{ channels: Channel[] }>(`${V1}/channels`),
 	lineup: () => request<{ channels: LineupEntry[] }>(`${V1}/lineup`),
 	guide: (from: Date, to: Date) =>
@@ -123,9 +124,15 @@ export const viewerApi = {
 		),
 };
 
-export function streamUrl(channelId: string) {
+/** Names one tune, so the server can be asked why its stream stopped. */
+export function newViewerToken() {
+	// Not randomUUID: that needs HTTPS, and the TV app often runs over HTTP.
+	return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export function streamUrl(channelId: string, viewer: string) {
 	return new URL(
-		`${V1}/channels/${encodeURIComponent(channelId)}/stream`,
+		`${V1}/channels/${encodeURIComponent(channelId)}/stream?viewer=${viewer}`,
 		window.location.origin,
 	).href;
 }

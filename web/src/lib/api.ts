@@ -390,6 +390,9 @@ export interface SignalHistorySample extends TunerSignal {
 }
 
 export interface LiveStreamSession {
+  id: number;
+  /** DVBZig's own TV app, which can show its viewer why the stream ended. */
+  can_message: boolean;
   adapter_index: number;
   frontend_index: number;
   channel_id: string;
@@ -559,6 +562,7 @@ export const api = {
   metrics: () => request<OperationMetrics>(`${V1}/metrics`),
   signalHistory: (hours = 24) => request<{ samples: SignalHistorySample[] }>(`${V1}/tuner-signal-history?${new URLSearchParams({ hours: String(hours) })}`),
   streams: () => request<{ streams: LiveStreamSession[] }>(`${V1}/streams`),
+  endStream: (id: number, message = '') => request<void>(`${V1}/streams/${id}/end`, { method: 'POST', body: JSON.stringify({ message }) }),
   scanStatus: () => request<ScanStatus>(`${V1}/scans/current`),
   startScan: (postcode: string) => request<ScanStatus>(`${V1}/scans`, {
     method: 'POST', body: JSON.stringify({ postcode })

@@ -14,8 +14,8 @@ import {
 	MINUTE,
 	type Entry,
 } from '../../../src/lib/guide-grid';
-import { SESSION_ENDED_EVENT, streamUrl, viewerApi, ViewerApiError, type Channel, type CurrentUser } from './dvbzig';
-import { getHostPlayer, type PlaybackState } from './player';
+import { newViewerToken, SESSION_ENDED_EVENT, streamUrl, viewerApi, ViewerApiError, type Channel, type CurrentUser } from './dvbzig';
+import { getHostPlayer, type PlaybackEvent, type PlaybackState } from './player';
 import { tvTime } from './time';
 
 export type Surface = 'live' | 'guide' | 'menu' | 'planner' | 'search' | 'settings' | 'info';
@@ -98,6 +98,8 @@ export const rx = $state({
 	previous: null as Channel | null,
 	playback: 'idle' as PlaybackState,
 	playbackError: '',
+	/// An administrator ended the stream, rather than playback failing.
+	endedByAdmin: false,
 	surface: 'live' as Surface,
 	/// Where Back goes from the programme-info page.
 	infoReturn: 'guide' as Surface,
@@ -258,6 +260,8 @@ export function toggleFavourite(channel: Channel | null | undefined) {
 // ---- playback ----------------------------------------------------------
 
 let tuneGeneration = 0;
+/// The token in the current stream's URL.
+let viewer = '';
 
 export async function tune(channel: Channel | null, options: { quiet?: boolean } = {}) {
 	if (!channel) return;
@@ -266,6 +270,8 @@ export async function tune(channel: Channel | null, options: { quiet?: boolean }
 	rx.current = channel;
 	write(KEYS.lastChannel, channel.id);
 	rx.playbackError = '';
+	rx.endedByAdmin = false;
+	viewer = newViewerToken();
 	if (!videoSupported) {
 		void player.stop().catch(() => undefined);
 		rx.playback = 'idle';
@@ -274,7 +280,7 @@ export async function tune(channel: Channel | null, options: { quiet?: boolean }
 	rx.playback = 'tuning';
 	try {
 		if (hostAudioDescription) void player.setAudioDescription?.(rx.prefs.audioDescription)?.catch(() => undefined);
-		await player.play({ channelId: channel.id, channelName: channel.name, streamUrl: streamUrl(channel.id) });
+		await player.play({ channelId: channel.id, channelName: channel.name, streamUrl: streamUrl(channel.id, viewer) });
 		if (generation !== tuneGeneration) return;
 		if (rx.prefs.subtitles && hostSubtitles) await player.setSubtitles(true);
 	} catch (error) {
@@ -283,6 +289,30 @@ export async function tune(channel: Channel | null, options: { quiet?: boolean }
 		rx.playbackError = error instanceof Error ? error.message : 'This channel could not be played.';
 		if (!options.quiet) say(rx.playbackError);
 	}
+}
+
+/// What the player reports. A live stream has no natural end, so one that
+/// "ends" (as native hosts report it) is shown as stopped, like a failure.
+export function playbackEvent(event: PlaybackEvent) {
+	if (event.request && rx.current && event.request.channelId !== rx.current.id) return;
+	const stopped = event.state === 'ended' || event.state === 'error';
+	rx.playback = stopped ? 'error' : event.state;
+	rx.playbackError = event.error?.message ?? (stopped ? 'The live stream ended.' : '');
+	rx.endedByAdmin = false;
+	if (stopped) void explainEnd();
+}
+
+/// Ask whether an administrator ended the stream that just stopped.
+async function explainEnd() {
+	const generation = tuneGeneration;
+	if (!viewer || !rx.user) return;
+	const notice = await viewerApi.streamNotice(viewer).catch(() => null);
+	// The viewer may have changed channel while this was on its way.
+	if (!notice?.ended || generation !== tuneGeneration || rx.playback !== 'error') return;
+	rx.endedByAdmin = true;
+	rx.playbackError = notice.message || 'An administrator ended this stream.';
+	// Radio and the other pages have no "No picture" panel to show it on.
+	if (rx.surface !== 'live' || (rx.current && isRadio(rx.current))) say(rx.playbackError, 10);
 }
 
 export function watch(channel: Channel | null) {
@@ -559,6 +589,7 @@ function forgetSession() {
 	rx.surface = 'live';
 	rx.playback = 'idle';
 	rx.playbackError = '';
+	rx.endedByAdmin = false;
 	rx.catalogueLoaded = false;
 	rx.alert = null;
 	guide.clear();

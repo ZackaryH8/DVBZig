@@ -1,12 +1,15 @@
 <script lang="ts">
   import Icon from '../ui/Icon.svelte';
   import Badge from '../ui/Badge.svelte';
+  import Dialog from '../ui/Dialog.svelte';
   import SignalMeter from '../ui/SignalMeter.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
+  import { api, ApiError, type LiveStreamSession } from '../api';
   import type { Issue } from '../health';
   import { href } from '../router.svelte';
-  import { catalogue, config, live } from '../stores/data.svelte';
+  import { catalogue, config, live, refreshOperations, refreshStreams } from '../stores/data.svelte';
   import { isAdmin } from '../stores/session.svelte';
+  import { toast, toastError } from '../stores/toasts.svelte';
   import { ago, bitrate, dateTime, duration, plural, tunerState, usedElsewhere } from '../format';
 
   let { problems }: { problems: Issue[] } = $props();
@@ -34,6 +37,38 @@
     if (/channels/i.test(agent)) return 'Channels';
     if (/mozilla/i.test(agent)) return 'Web browser';
     return agent.split(/[/ ]/)[0] || 'Unknown app';
+  }
+
+  let ending = $state<number[]>([]);
+
+  const appName = (stream: LiveStreamSession) => (stream.can_message ? 'DVBZig TV' : clientName(stream.user_agent));
+  const viewerOf = (stream: LiveStreamSession) => `${appName(stream)} on ${stream.client_ip.replace(/:\d+$/, '')}`;
+
+  let endOpen = $state(false);
+  let endTarget = $state<LiveStreamSession | null>(null);
+  let endMessage = $state('');
+
+  function askToEnd(stream: LiveStreamSession) {
+    endTarget = stream;
+    endMessage = '';
+    endOpen = true;
+  }
+
+  async function endStream(stream: LiveStreamSession, message: string) {
+    endOpen = false;
+    const viewer = viewerOf(stream);
+    ending = [...ending, stream.id];
+    try {
+      await api.endStream(stream.id, message);
+      toast(`Ended ${stream.channel_name} for ${viewer}.`);
+    } catch (err) {
+      // Someone who stopped watching in the meantime is not a failure.
+      if (err instanceof ApiError && err.status === 404) toast('That stream had already ended.', 'neutral');
+      else toastError(err, 'The stream could not be ended.');
+    } finally {
+      await Promise.all([refreshStreams(), refreshOperations()]);
+      ending = ending.filter((id) => id !== stream.id);
+    }
   }
 
   const hour = new Date().getHours();
@@ -96,17 +131,18 @@
         <EmptyState icon="play" title="Nobody is watching" description="When Plex or another app opens a channel, it appears here." />
       {:else}
         <ul class="streams">
-          {#each live.streams as stream (stream.started_uptime_seconds + stream.client_ip + stream.channel_id)}
+          {#each live.streams as stream (stream.id)}
             <li>
               <div class="grow">
                 <div class="row-tight"><strong>{stream.channel_name}</strong>{#if stream.continuity_errors > 50}<Badge tone="warning" title="Packets were lost before reaching this viewer, usually because of a weak signal">Breaking up</Badge>{/if}</div>
                 {#if stream.served_by}<div class="small muted" title="The channel could not be tuned directly, so DVBZig used a stand-in">Via {stream.served_by}</div>{/if}
-                <div class="small muted">{clientName(stream.user_agent)} on <span class="mono">{stream.client_ip.replace(/:\d+$/, '')}</span> · Tuner {stream.adapter_index + 1}</div>
+                <div class="small muted">{appName(stream)} on <span class="mono">{stream.client_ip.replace(/:\d+$/, '')}</span> · Tuner {stream.adapter_index + 1}</div>
               </div>
               <div class="numbers small muted tabular">
                 <span>{duration(stream.duration_seconds)}</span>
                 <span>{bitrate(stream.bytes_sent, stream.duration_seconds)}</span>
               </div>
+              <button class="btn btn-sm btn-danger" disabled={ending.includes(stream.id)} aria-label={`End ${stream.channel_name}`} onclick={() => askToEnd(stream)}>{#if ending.includes(stream.id)}<span class="spinner"></span>{/if}End</button>
             </li>
           {/each}
         </ul>
@@ -176,6 +212,27 @@
     </a>
   </div>
 </div>
+
+<Dialog bind:open={endOpen} title={`End ${endTarget?.channel_name ?? 'stream'}?`} size="sm">
+  {#if endTarget}
+    <div class="stack">
+      <p class="secondary">
+        This stops it for {viewerOf(endTarget)}.
+        {#if endTarget.can_message}They can start it again.{:else}If it is being recorded there, the recording is cut short. The app can open the channel again.{/if}
+      </p>
+      {#if endTarget.can_message}
+        <label class="field">
+          <span class="label">Message on their TV (optional)</span>
+          <input class="input" bind:value={endMessage} maxlength="120" placeholder="An administrator ended this stream." />
+        </label>
+      {/if}
+    </div>
+  {/if}
+  {#snippet footer()}
+    <button class="btn" onclick={() => (endOpen = false)}>Cancel</button>
+    <button class="btn btn-danger solid" onclick={() => endTarget && endStream(endTarget, endMessage)}>End stream</button>
+  {/snippet}
+</Dialog>
 
 <style>
   .setup {

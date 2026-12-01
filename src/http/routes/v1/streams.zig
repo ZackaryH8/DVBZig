@@ -1,4 +1,5 @@
 const std = @import("std");
+const log = std.log.scoped(.stream);
 const httpz = @import("httpz");
 const render = @import("../../json.zig");
 const App = @import("../../app.zig").App;
@@ -8,6 +9,8 @@ const reply = @import("../../response.zig");
 
 pub fn register(router: anytype) void {
     router.get("/streams", list, .{});
+    router.post("/streams/:stream_id/end", end, .{});
+    router.get("/streams/notices/:viewer", notice, .{});
 }
 
 /// Stream metadata identifies LAN clients, so it is intentionally isolated
@@ -23,7 +26,7 @@ fn list(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
     try writer.writeAll("{\"streams\":[");
     for (live, 0..) |item, index| {
         if (index > 0) try writer.writeAll(",");
-        try writer.print("{{\"adapter_index\":{d},\"frontend_index\":{d},\"channel_id\":", .{ item.adapter_index, item.frontend_index });
+        try writer.print("{{\"id\":{d},\"can_message\":{s},\"adapter_index\":{d},\"frontend_index\":{d},\"channel_id\":", .{ item.id, if (item.viewerToken().len > 0) "true" else "false", item.adapter_index, item.frontend_index });
         try render.writeString(writer, item.channelId());
         try writer.writeAll(",\"channel_name\":");
         try render.writeString(writer, item.channelName());
@@ -37,4 +40,51 @@ fn list(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
     }
     try writer.writeAll("]}");
     reply.json(res, 200, writer.buffered());
+}
+
+const EndRequest = struct {
+    message: ?[]const u8 = null,
+};
+
+/// Disconnect one viewer, with a message for one using DVBZig's own TV app.
+/// Nothing stops the same client asking again.
+fn end(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
+    const session = guard.requireAdmin(app, req, res) orelse return;
+    const id = std.fmt.parseInt(u64, req.param("stream_id") orelse "", 10) catch {
+        reply.json(res, 400, "{\"error\":\"invalid stream id\"}");
+        return;
+    };
+    const payload = req.json(EndRequest) catch {
+        reply.json(res, 400, "{\"error\":\"invalid end-stream payload\"}");
+        return;
+    };
+    const given = if (payload) |value| value.message orelse "" else "";
+    const message = std.mem.trim(u8, given, " \t\r\n");
+    if (message.len > registry.max_message_bytes) {
+        reply.json(res, 400, "{\"error\":\"the message is too long\"}");
+        return;
+    }
+    const stream = app.streams.find(id);
+    if (stream == null or !app.endStream(id, message)) {
+        reply.json(res, 404, "{\"error\":\"that stream has already ended\"}");
+        return;
+    }
+    log.info("{s} ended \"{s}\" for {s}", .{ session.userName(), stream.?.channelName(), stream.?.clientIp() });
+    reply.empty(res, 204);
+}
+
+/// What the TV app asks after its stream stops: did an administrator end it,
+/// and what did they say? The random token is the viewer's own.
+fn notice(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
+    _ = guard.requireUser(app, req, res) orelse return;
+    res.header("Cache-Control", "no-store");
+    const found = app.streams.noticeFor(req.param("viewer") orelse "") orelse {
+        reply.json(res, 200, "{\"ended\":false,\"message\":\"\"}");
+        return;
+    };
+    var out = std.Io.Writer.Allocating.init(res.arena);
+    try out.writer.writeAll("{\"ended\":true,\"message\":");
+    try render.writeString(&out.writer, found.messageText());
+    try out.writer.writeAll("}");
+    reply.json(res, 200, out.writer.buffered());
 }
