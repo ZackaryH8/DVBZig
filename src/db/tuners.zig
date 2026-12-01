@@ -1,6 +1,7 @@
 //! Warm MUX pins and signal-quality history.
 
 const std = @import("std");
+const tuner_ports = @import("../dvb/tuner_ports.zig");
 const c = @import("sqlite.zig");
 const Database = @import("Database.zig");
 const columnTextDup = @import("Database.zig").columnTextDup;
@@ -222,6 +223,54 @@ pub fn setTunerMode(self: Database, tuner_key: []const u8, mode: ?[]const u8) !v
     if (c.sqlite3_step(statement) != c.SQLITE_DONE) return error.DatabaseError;
 }
 
+pub const TunerPort = struct {
+    serial_key: []u8,
+    port_key: []u8,
+    is_owner: bool,
+
+    pub fn deinit(self: TunerPort, allocator: std.mem.Allocator) void {
+        allocator.free(self.serial_key);
+        allocator.free(self.port_key);
+    }
+};
+
+pub fn listTunerPorts(self: Database) ![]TunerPort {
+    const statement = try self.prepare("SELECT serial_key, port_key, is_owner FROM tuner_ports ORDER BY rowid;");
+    defer _ = c.sqlite3_finalize(statement);
+    var result: std.ArrayList(TunerPort) = .empty;
+    errdefer {
+        for (result.items) |item| item.deinit(self.allocator);
+        result.deinit(self.allocator);
+    }
+    while (true) {
+        const status = c.sqlite3_step(statement);
+        if (status == c.SQLITE_DONE) break;
+        if (status != c.SQLITE_ROW) return error.DatabaseError;
+        const serial_key = try columnTextDup(self, statement, 0);
+        errdefer self.allocator.free(serial_key);
+        const port_key = try columnTextDup(self, statement, 1);
+        errdefer self.allocator.free(port_key);
+        try result.append(self.allocator, .{ .serial_key = serial_key, .port_key = port_key, .is_owner = c.sqlite3_column_int(statement, 2) != 0 });
+    }
+    return result.toOwnedSlice(self.allocator);
+}
+
+/// Replace what is stored with `bindings`.
+pub fn saveTunerPorts(self: Database, bindings: []const tuner_ports.Binding) !void {
+    try self.exec("BEGIN IMMEDIATE;");
+    errdefer self.exec("ROLLBACK;") catch {};
+    try self.exec("DELETE FROM tuner_ports;");
+    for (bindings) |*binding| {
+        const statement = try self.prepare("INSERT INTO tuner_ports(serial_key, port_key, is_owner) VALUES (?, ?, ?);");
+        defer _ = c.sqlite3_finalize(statement);
+        try bindText(statement, 1, binding.serial_key.slice());
+        try bindText(statement, 2, binding.port_key.slice());
+        try bindInt(statement, 3, @intFromBool(binding.owner));
+        if (c.sqlite3_step(statement) != c.SQLITE_DONE) return error.DatabaseError;
+    }
+    try self.exec("COMMIT;");
+}
+
 pub fn removeTunerPin(self: Database, tuner_key: []const u8) !bool {
     const statement = try self.prepare("DELETE FROM tuner_pins WHERE tuner_key = ?;");
     defer _ = c.sqlite3_finalize(statement);
@@ -374,4 +423,25 @@ test "tuner modes and the linger override are stored and cleared" {
     try std.testing.expectEqual(@as(?u32, 600), try database.tunerLingerSeconds());
     try database.setTunerLingerSeconds(null);
     try std.testing.expectEqual(@as(?u32, null), try database.tunerLingerSeconds());
+}
+
+test "which port owns a tuner serial is stored and replaced" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path_len = try tmp.dir.realPath(std.testing.io, &path_buffer);
+    const database = try Database.init(std.testing.allocator, std.testing.io, path_buffer[0..path_len]);
+    defer database.deinit();
+    var ports = tuner_ports.Registry{};
+    try std.testing.expect(ports.add("usb:a", "usb@1", true));
+    try std.testing.expect(ports.add("usb:a", "usb@2", false));
+    for (0..2) |_| try database.saveTunerPorts(ports.bindings[0..ports.count]);
+    const stored = try database.listTunerPorts();
+    defer {
+        for (stored) |item| item.deinit(std.testing.allocator);
+        std.testing.allocator.free(stored);
+    }
+    try std.testing.expectEqual(@as(usize, 2), stored.len);
+    try std.testing.expectEqualStrings("usb@1", stored[0].port_key);
+    try std.testing.expect(stored[0].is_owner and !stored[1].is_owner);
 }

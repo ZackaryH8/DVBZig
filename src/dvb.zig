@@ -13,6 +13,7 @@ pub const tune = @import("dvb/tune.zig");
 pub const demux = @import("dvb/demux.zig");
 pub const dvr = @import("dvb/dvr.zig");
 pub const tuner_policy = @import("dvb/tuner_policy.zig");
+pub const tuner_ports = @import("dvb/tuner_ports.zig");
 pub const video = @import("dvb/video.zig");
 pub const scanner = @import("dvb/scanner.zig");
 pub const epg_harvest = @import("dvb/epg_harvest.zig");
@@ -71,6 +72,7 @@ test {
     _ = demux;
     _ = dvr;
     _ = tuner_policy;
+    _ = tuner_ports;
     _ = video;
     _ = scanner;
     _ = epg_harvest;

@@ -77,6 +77,7 @@ pub const Monitor = struct {
     fn workerMain(self: *Monitor) void {
         var sample_db: ?database.Database = null;
         defer if (sample_db) |db| db.deinit();
+        var ports_failed = false;
         var last_sample: i64 = 0;
         var last_use_check: i64 = 0;
         while (self.isRunning()) {
@@ -90,18 +91,28 @@ pub const Monitor = struct {
             }
             const data_dir = self.data_dir orelse continue;
             const now = std.Io.Clock.real.now(self.io).toSeconds();
-            if (now - last_sample < sample_interval_seconds) continue;
-            last_sample = now;
+            const sample_due = now - last_sample >= sample_interval_seconds;
+            const ports = if (ports_failed and !sample_due) null else dvb.tuner_ports.takeChanged(self.io);
+            if (!sample_due and ports == null) continue;
+            if (sample_due) last_sample = now;
             if (sample_db == null) {
                 sample_db = database.Database.init(self.allocator, self.io, data_dir) catch |err| {
-                    log.warn("signal history disabled: {s}", .{@errorName(err)});
+                    log.warn("signal history and tuner identities will not be stored: {s}", .{@errorName(err)});
                     self.mutex.lockUncancelable(self.io);
                     self.data_dir = null;
                     self.mutex.unlock(self.io);
                     continue;
                 };
             }
-            self.recordSamples(sample_db.?);
+            if (ports) |found| {
+                ports_failed = false;
+                sample_db.?.saveTunerPorts(found.bindings[0..found.count]) catch |err| {
+                    log.warn("unable to store which tuner is which, trying again shortly: {s}", .{@errorName(err)});
+                    dvb.tuner_ports.markChanged(self.io);
+                    ports_failed = true;
+                };
+            }
+            if (sample_due) self.recordSamples(sample_db.?);
         }
     }
 

@@ -6,6 +6,7 @@ const uapi = @import("uapi.zig");
 const SignalMetrics = @import("signal.zig").SignalMetrics;
 const readSignalMetrics = @import("signal.zig").readSignalMetrics;
 const tuner_policy = @import("tuner_policy.zig");
+const tuner_ports = @import("tuner_ports.zig");
 
 pub const max_frontends = 8;
 pub const max_adapters = 32;
@@ -124,17 +125,21 @@ fn locate(allocator: std.mem.Allocator, io: std.Io) ![]Located {
         if (item.usb.vendor_id.len == 0) item.pci_slot = pciSlot(io, adapter_index, frontend_index);
         try result.append(allocator, item);
     };
-    assignKeys(result.items);
+    tuner_ports.mutex.lockUncancelable(io);
+    defer tuner_ports.mutex.unlock(io);
+    assignKeys(&tuner_ports.registry, result.items);
     return result.toOwnedSlice(allocator);
 }
 
 /// Name each physical tuner. A USB serial number is best, because it follows
-/// the stick to another port. Cheap sticks share one or have none, so those go
-/// by port. One device may present several adapters, told apart by order.
-fn assignKeys(items: []Located) void {
+/// the stick to another port. Sticks without one go by port, and so does any
+/// but the first to share one (see `tuner_ports.zig`). One device may present
+/// several adapters, told apart by order.
+fn assignKeys(ports: *tuner_ports.Registry, items: []Located) void {
+    for (items) |item| settleSerial(ports, item, items);
     for (items) |*item| {
         var buffer: [256]u8 = undefined;
-        const base = baseKey(&buffer, item.*, items);
+        const base = baseKey(ports, &buffer, item.*);
         if (base.len == 0) {
             var plain: [40]u8 = undefined;
             item.key.set(positionKey(&plain, item.adapter_index, item.frontend_index));
@@ -147,7 +152,7 @@ fn assignKeys(items: []Located) void {
             if (other.adapter_index >= item.adapter_index) break;
             if (last == other.adapter_index) continue;
             var other_buffer: [256]u8 = undefined;
-            if (!std.mem.eql(u8, baseKey(&other_buffer, other, items), base)) continue;
+            if (!std.mem.eql(u8, baseKey(ports, &other_buffer, other), base)) continue;
             last = other.adapter_index;
             ordinal += 1;
         }
@@ -156,22 +161,46 @@ fn assignKeys(items: []Located) void {
     }
 }
 
-fn baseKey(buffer: []u8, item: Located, all: []const Located) []const u8 {
-    const usb = &item.usb;
-    if (usb.vendor_id.len > 0) {
-        var serial = usableSerial(usb.serial.slice());
-        for (all) |*other| {
-            if (serial.len == 0) break;
-            const same_model = std.mem.eql(u8, other.usb.vendor_id.slice(), usb.vendor_id.slice()) and std.mem.eql(u8, other.usb.product_id.slice(), usb.product_id.slice());
-            if (!same_model or !std.mem.eql(u8, other.usb.serial.slice(), usb.serial.slice())) continue;
-            const same_port = std.mem.eql(u8, other.usb.bus.slice(), usb.bus.slice()) and std.mem.eql(u8, other.usb.port_path.slice(), usb.port_path.slice());
-            if (!same_port) serial = "";
-        }
-        if (serial.len > 0) return std.fmt.bufPrint(buffer, "usb:{s}:{s}:{s}", .{ usb.vendor_id.slice()[0..@min(4, usb.vendor_id.len)], usb.product_id.slice()[0..@min(4, usb.product_id.len)], serial }) catch "";
-        return std.fmt.bufPrint(buffer, "usb:{s}:{s}@{s}-{s}", .{ usb.vendor_id.slice()[0..@min(4, usb.vendor_id.len)], usb.product_id.slice()[0..@min(4, usb.product_id.len)], usb.bus.slice()[0..@min(8, usb.bus.len)], usb.port_path.slice()[0..@min(32, usb.port_path.len)] }) catch "";
+fn settleSerial(ports: *tuner_ports.Registry, item: Located, all: []const Located) void {
+    var buffer: [256]u8 = undefined;
+    const serial_key = serialKey(&buffer, &item.usb);
+    if (serial_key.len == 0) return;
+    var present: [max_adapters]Text = undefined;
+    var count: usize = 0;
+    next: for (all) |*other| {
+        var other_buffer: [256]u8 = undefined;
+        if (!std.mem.eql(u8, serialKey(&other_buffer, &other.usb), serial_key)) continue;
+        var port = Text{};
+        port.set(portKey(&other_buffer, &other.usb));
+        for (present[0..count]) |*seen| if (std.mem.eql(u8, seen.slice(), port.slice())) continue :next;
+        if (count == present.len) break;
+        present[count] = port;
+        count += 1;
+    }
+    ports.settle(serial_key, present[0..count]);
+}
+
+fn baseKey(ports: *tuner_ports.Registry, buffer: []u8, item: Located) []const u8 {
+    if (item.usb.vendor_id.len > 0) {
+        var port_buffer: [256]u8 = undefined;
+        const port = portKey(&port_buffer, &item.usb);
+        const serial = serialKey(buffer, &item.usb);
+        if (serial.len > 0 and ports.owns(serial, port)) return serial;
+        return portKey(buffer, &item.usb);
     }
     if (item.pci_slot.len > 0) return std.fmt.bufPrint(buffer, "pci:{s}", .{item.pci_slot.slice()}) catch "";
     return "";
+}
+
+/// Empty for a device without a serial number worth the name.
+fn serialKey(buffer: []u8, usb: *const UsbDevice) []const u8 {
+    const serial = usableSerial(usb.serial.slice());
+    if (usb.vendor_id.len == 0 or serial.len == 0) return "";
+    return std.fmt.bufPrint(buffer, "usb:{s}:{s}:{s}", .{ usb.vendor_id.slice()[0..@min(4, usb.vendor_id.len)], usb.product_id.slice()[0..@min(4, usb.product_id.len)], serial }) catch "";
+}
+
+fn portKey(buffer: []u8, usb: *const UsbDevice) []const u8 {
+    return std.fmt.bufPrint(buffer, "usb:{s}:{s}@{s}-{s}", .{ usb.vendor_id.slice()[0..@min(4, usb.vendor_id.len)], usb.product_id.slice()[0..@min(4, usb.product_id.len)], usb.bus.slice()[0..@min(8, usb.bus.len)], usb.port_path.slice()[0..@min(32, usb.port_path.len)] }) catch "";
 }
 
 /// "00000001" and the like are factory placeholders, not serial numbers.
@@ -364,27 +393,59 @@ fn testUsb(adapter_index: u8, serial: []const u8, port: []const u8) Located {
 }
 
 test "a tuner keeps its key when Linux renumbers it or it moves port" {
+    var ports = tuner_ports.Registry{};
     var before = [_]Located{ testUsb(0, "000817280615", "1"), testUsb(1, "006432220515", "2") };
     var after = [_]Located{ testUsb(0, "006432220515", "4"), testUsb(1, "000817280615", "1") };
-    assignKeys(&before);
-    assignKeys(&after);
+    assignKeys(&ports, &before);
+    assignKeys(&ports, &after);
     try std.testing.expectEqualStrings("usb:045e:02d5:000817280615/0.0", before[0].key.slice());
     try std.testing.expectEqualStrings(before[0].key.slice(), after[1].key.slice());
     try std.testing.expectEqualStrings(before[1].key.slice(), after[0].key.slice());
 }
 
-test "tuners with a placeholder or shared serial number go by port" {
+test "a placeholder serial number is not used, and a shared one only by its first stick" {
+    var ports = tuner_ports.Registry{};
     var items = [_]Located{ testUsb(0, "00000001", "1"), testUsb(1, "ABCD1234", "2"), testUsb(2, "ABCD1234", "3") };
-    assignKeys(&items);
+    assignKeys(&ports, &items);
     try std.testing.expectEqualStrings("usb:045e:02d5@3-1/0.0", items[0].key.slice());
-    try std.testing.expectEqualStrings("usb:045e:02d5@3-2/0.0", items[1].key.slice());
+    try std.testing.expectEqualStrings("usb:045e:02d5:ABCD1234/0.0", items[1].key.slice());
     try std.testing.expectEqualStrings("usb:045e:02d5@3-3/0.0", items[2].key.slice());
 }
 
 test "two adapters on one stick get different keys, and unidentified ones go by number" {
+    var ports = tuner_ports.Registry{};
     var items = [_]Located{ testUsb(0, "ABCD1234", "1"), testUsb(1, "ABCD1234", "1"), .{ .adapter_index = 2, .frontend_index = 1 } };
-    assignKeys(&items);
+    assignKeys(&ports, &items);
     try std.testing.expectEqualStrings("usb:045e:02d5:ABCD1234/0.0", items[0].key.slice());
     try std.testing.expectEqualStrings("usb:045e:02d5:ABCD1234/1.0", items[1].key.slice());
     try std.testing.expectEqualStrings("adapter2/frontend1", items[2].key.slice());
+}
+
+test "sticks sharing a serial number keep their keys whichever of them is plugged in" {
+    const first = "usb:045e:02d5:ABCD1234/0.0";
+    const second = "usb:045e:02d5@3-2/0.0";
+    var ports = tuner_ports.Registry{};
+    // One stick, disabled under its serial; then another with the same serial.
+    var alone = [_]Located{testUsb(0, "ABCD1234", "1")};
+    assignKeys(&ports, &alone);
+    try std.testing.expectEqualStrings(first, alone[0].key.slice());
+    var both = [_]Located{ testUsb(0, "ABCD1234", "2"), testUsb(1, "ABCD1234", "1") };
+    assignKeys(&ports, &both);
+    try std.testing.expectEqualStrings(second, both[0].key.slice());
+    try std.testing.expectEqualStrings(first, both[1].key.slice());
+    // Started again from what was stored, with only the second there.
+    var stored = tuner_ports.Registry{};
+    for (ports.bindings[0..ports.count]) |*item| try std.testing.expect(stored.add(item.serial_key.slice(), item.port_key.slice(), item.owner));
+    var only_second = [_]Located{testUsb(0, "ABCD1234", "2")};
+    assignKeys(&stored, &only_second);
+    try std.testing.expectEqualStrings(second, only_second[0].key.slice());
+    // The first comes back on a port nothing has used.
+    var moved = [_]Located{ testUsb(0, "ABCD1234", "2"), testUsb(1, "ABCD1234", "7") };
+    assignKeys(&stored, &moved);
+    try std.testing.expectEqualStrings(second, moved[0].key.slice());
+    try std.testing.expectEqualStrings(first, moved[1].key.slice());
+    // Nothing new to store while nothing changes.
+    stored.changed = false;
+    assignKeys(&stored, &moved);
+    try std.testing.expect(!stored.changed);
 }

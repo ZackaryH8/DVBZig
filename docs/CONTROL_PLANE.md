@@ -144,7 +144,8 @@ still-live reader or watchdog safely.
 
 Pins and modes belong to a physical tuner, not to an adapter number. Its key is
 the USB vendor, product and serial number; the USB port if the serial is
-missing, a placeholder or shared; the PCI slot for a card; and the adapter
+missing, a placeholder or already owned by another stick (the first port seen
+with a serial owns it, remembered in `tuner_ports`); the PCI slot for a card; and the adapter
 number only when sysfs gives nothing else (`src/dvb/frontend.zig`). Pins move
 with their tuner when Linux renumbers it. If another tuner has taken the number
 of a missing one, the missing tuner's pin waits for it to return.

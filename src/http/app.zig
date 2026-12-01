@@ -226,7 +226,15 @@ pub const App = struct {
             const mode = std.meta.stringToEnum(dvb.TunerMode, item.mode) orelse continue;
             if (!dvb.tuner_policy.set(io, item.tuner_key, mode)) log.warn("too many tuners have a mode; {s} is left shared", .{item.tuner_key});
         }
+        const ports = try app.db.listTunerPorts();
+        defer {
+            for (ports) |item| item.deinit(allocator);
+            allocator.free(ports);
+        }
+        for (ports) |item| dvb.tuner_ports.restore(io, item.serial_key, item.port_key, item.is_owner);
         try app.devices.start();
+        // Stored at once the first time, so the next start agrees.
+        if (dvb.tuner_ports.takeChanged(io)) |found| try app.db.saveTunerPorts(found.bindings[0..found.count]);
         const adapters = try app.devices.snapshot(allocator);
         defer allocator.free(adapters);
         dvb.logDiagnostics(adapters);

@@ -131,6 +131,13 @@ CREATE TABLE IF NOT EXISTS tuner_modes (
   tuner_key TEXT PRIMARY KEY,
   mode TEXT NOT NULL CHECK(mode IN ('reserved', 'disabled'))
 );
+-- Which USB port each tuner serial number belongs to (src/dvb/tuner_ports.zig).
+CREATE TABLE IF NOT EXISTS tuner_ports (
+  serial_key TEXT NOT NULL,
+  port_key TEXT NOT NULL,
+  is_owner INTEGER NOT NULL,
+  PRIMARY KEY(serial_key, port_key)
+);
 CREATE TABLE IF NOT EXISTS channel_popularity (
   channel_id TEXT PRIMARY KEY REFERENCES channels(id),
   score REAL NOT NULL DEFAULT 0, last_viewed_at TEXT
