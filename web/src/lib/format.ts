@@ -52,6 +52,12 @@ export function ago(value: string | number | null | undefined): string {
   return relative.format(Math.round(seconds / 86400), 'day');
 }
 
+/// Hours since a timestamp, or null when there is none.
+export function hoursSince(value: string | number | null | undefined): number | null {
+  const date = parseTime(value);
+  return date ? (Date.now() - date.getTime()) / 3_600_000 : null;
+}
+
 export function dateTime(value: string | number | null | undefined): string {
   const date = parseTime(value);
   return date ? date.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
@@ -127,6 +133,8 @@ export function tunerState(state: OperationalFrontendState | undefined): StateCo
       return { label: 'Free', tone: 'neutral', description: 'Available for viewing, scanning or guide updates.' };
   }
 }
+
+export const usedElsewhere: StateCopy = { label: 'In use elsewhere', tone: 'warning', description: 'Another program on the server has this tuner open.' };
 
 /// Plain-English reasons HDHomeRun discovery may not be running.
 export function discoveryProblem(error: string): string {

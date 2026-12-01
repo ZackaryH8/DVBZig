@@ -7,7 +7,7 @@
   import { href } from '../router.svelte';
   import { catalogue, config, live } from '../stores/data.svelte';
   import { isAdmin } from '../stores/session.svelte';
-  import { ago, bitrate, dateTime, duration, plural, tunerState } from '../format';
+  import { ago, bitrate, dateTime, duration, plural, tunerState, usedElsewhere } from '../format';
 
   let { problems }: { problems: Issue[] } = $props();
 
@@ -126,7 +126,7 @@
       {:else}
         <ul class="tuners">
           {#each frontends as frontend (`${frontend.adapter_index}:${frontend.frontend_index}`)}
-            {@const state = tunerState(frontend.state)}
+            {@const state = frontend.in_use_elsewhere ? usedElsewhere : tunerState(frontend.state)}
             {@const watched = frontend.mux?.services.filter((service) => service.active_clients > 0) ?? []}
             <li>
               <div class="grow">

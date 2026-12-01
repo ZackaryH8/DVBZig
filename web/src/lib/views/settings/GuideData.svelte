@@ -67,7 +67,7 @@
       <div class="stack-sm">
         <div class="spread"><strong>Updating the guide…</strong><span class="muted small">{status.multiplexes_checked} of {status.multiplexes_total} multiplexes · {status.events_stored.toLocaleString()} programmes</span></div>
         <div class="progress"><span style="width: {status.multiplexes_total ? (status.multiplexes_checked / status.multiplexes_total) * 100 : 5}%"></span></div>
-        <p class="muted small">This uses one free tuner for a few minutes.</p>
+        <p class="muted small">This uses the free tuners for a few minutes. Anyone who starts watching gets one back.</p>
       </div>
       <div><button class="btn" onclick={stop}>Stop</button></div>
     {:else}
@@ -83,7 +83,7 @@
 </section>
 
 <section class="card">
-  <div class="card-header"><div><h2>Automatic updates</h2><p>Each update uses a free tuner for a few minutes, so pick a time when nobody is usually watching.</p></div></div>
+  <div class="card-header"><div><h2>Automatic updates</h2><p>Each update uses the free tuners for a few minutes, so pick a time when nobody is usually watching.</p></div></div>
   <form class="card-body stack-lg" onsubmit={save}>
     <div class="field">
       <span class="label" id="mode-label">Update the guide</span>

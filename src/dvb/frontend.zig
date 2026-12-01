@@ -98,6 +98,15 @@ pub fn discover(allocator: std.mem.Allocator, io: std.Io) ![]Adapter {
     return result.toOwnedSlice(allocator);
 }
 
+/// Open a frontend the way tuning does, read-write, and close it again. Linux
+/// allows one such user at a time, so `error.DeviceBusy` means it is taken.
+pub fn openFrontendForUse(io: std.Io, adapter_index: u8, frontend_index: u8) !void {
+    var path_buffer: [80]u8 = undefined;
+    const path = try frontendPath(&path_buffer, adapter_index, frontend_index);
+    const file = try std.Io.Dir.openFileAbsolute(io, path, .{ .mode = .read_write });
+    file.close(io);
+}
+
 pub fn frontendSupports(frontend: Frontend, delivery_system: u8) bool {
     // Older DVBv3 drivers do not enumerate delivery systems; their OFDM
     // frontend type still proves DVB-T support.

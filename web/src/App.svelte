@@ -48,6 +48,8 @@
       operations: live.operations,
       settings: config.settings,
       channels: catalogue.channels,
+      epgSources: catalogue.epgSources,
+      epg: live.epg,
       catalogueLoaded: catalogue.loaded,
       isAdmin: session.user?.role === 'admin',
     }),

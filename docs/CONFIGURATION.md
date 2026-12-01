@@ -94,6 +94,8 @@ Series include:
 | `dvbzig_frontend_bit_error_ratio` | `adapter`, `frontend` | Post-FEC bit error ratio |
 | `dvbzig_frontend_uncorrected_blocks` | `adapter`, `frontend` | Driver counter; resets on retune |
 | `dvbzig_frontend_state` | `adapter`, `frontend`, `state` | 1 for the current state (`idle`, `serving`, …) |
+| `dvbzig_frontend_in_use_elsewhere` | `adapter`, `frontend` | 1 when another program holds the tuner |
+| `dvbzig_epg_last_success_timestamp_seconds` | | When guide data was last stored; absent until the first time |
 | `dvbzig_frontend_frequency_hertz`, `dvbzig_frontend_clients` | `adapter`, `frontend` | Tuned frequency and readers |
 | `dvbzig_streams_active` | | Live streams being served |
 | `dvbzig_channel_viewers`, `dvbzig_channel_continuity_errors` | `channel_id`, `channel` | Per channel being watched |

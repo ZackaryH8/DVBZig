@@ -10,7 +10,7 @@
   import { catalogue, live, refreshOperations } from '../stores/data.svelte';
   import { isAdmin } from '../stores/session.svelte';
   import { confirmAction, toast, toastError } from '../stores/toasts.svelte';
-  import { ago, cnrText, mhz, plural, tunerState } from '../format';
+  import { ago, cnrText, mhz, plural, tunerState, usedElsewhere } from '../format';
 
   let adapters = $state<Adapter[]>([]);
   let history = $state<SignalHistorySample[]>([]);
@@ -120,7 +120,7 @@
 {:else}
   <div class="tuner-grid">
     {#each frontends as frontend (key(frontend))}
-      {@const state = tunerState(frontend.state)}
+      {@const state = frontend.in_use_elsewhere ? usedElsewhere : tunerState(frontend.state)}
       {@const signal = signalFor(frontend)}
       {@const info = hardware(frontend)}
       {@const watched = frontend.mux?.services.filter((service) => service.active_clients > 0) ?? []}

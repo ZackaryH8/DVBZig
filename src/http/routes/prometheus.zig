@@ -87,6 +87,11 @@ fn metrics(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
             try w.print(" {d}\n", .{@intFromBool(item.state == state)});
         }
     }
+    try family(w, "dvbzig_frontend_in_use_elsewhere", "gauge", "1 when another program on the host holds the frontend.");
+    for (frontends) |item| {
+        try series(w, "dvbzig_frontend_in_use_elsewhere", item.adapter_index, item.frontend_index, null);
+        try w.print(" {d}\n", .{@intFromBool(item.in_use_elsewhere)});
+    }
     try family(w, "dvbzig_frontend_frequency_hertz", "gauge", "Frequency the frontend is tuned to, 0 when idle.");
     for (frontends) |item| {
         try series(w, "dvbzig_frontend_frequency_hertz", item.adapter_index, item.frontend_index, null);
@@ -142,6 +147,12 @@ fn metrics(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
         try w.print("dvbzig_channels {d}\n", .{counts.channels});
         try family(w, "dvbzig_epg_programmes", "gauge", "Programmes held in the guide.");
         try w.print("dvbzig_epg_programmes {d}\n", .{programmes});
+        // Absent until the guide has been collected once, so an alert on its
+        // age does not fire on a new installation.
+        if (try media.db.epgLastSuccess()) |seconds| {
+            try family(w, "dvbzig_epg_last_success_timestamp_seconds", "gauge", "When broadcast guide data was last stored, in Unix seconds.");
+            try w.print("dvbzig_epg_last_success_timestamp_seconds {d}\n", .{seconds});
+        }
     }
     const scan_state = app.scans.snapshot();
     try family(w, "dvbzig_scan_running", "gauge", "1 while a channel scan is running.");

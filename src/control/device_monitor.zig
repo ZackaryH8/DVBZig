@@ -19,6 +19,9 @@ pub const Monitor = struct {
     /// anyone has the dashboard open, so overnight drop-outs are recorded.
     pub const sample_interval_seconds: i64 = 60;
 
+    /// How often a frontend held by another program is tried again.
+    const use_check_interval_seconds: i64 = 20;
+
     allocator: std.mem.Allocator,
     io: std.Io,
     tuners: *tuner.Manager,
@@ -39,6 +42,7 @@ pub const Monitor = struct {
 
     pub fn start(self: *Monitor) !void {
         self.reconcileAndLog();
+        self.checkUse(.all);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         if (self.running) return;
@@ -74,10 +78,16 @@ pub const Monitor = struct {
         var sample_db: ?database.Database = null;
         defer if (sample_db) |db| db.deinit();
         var last_sample: i64 = 0;
+        var last_use_check: i64 = 0;
         while (self.isRunning()) {
             std.Io.sleep(self.io, std.Io.Duration.fromMilliseconds(500), .awake) catch return;
             if (!self.isRunning()) return;
             self.reconcileAndLog();
+            const awake = std.Io.Clock.awake.now(self.io).toSeconds();
+            if (awake - last_use_check >= use_check_interval_seconds) {
+                last_use_check = awake;
+                self.checkUse(.held_elsewhere);
+            }
             const data_dir = self.data_dir orelse continue;
             const now = std.Io.Clock.real.now(self.io).toSeconds();
             if (now - last_sample < sample_interval_seconds) continue;
@@ -93,6 +103,30 @@ pub const Monitor = struct {
             }
             self.recordSamples(sample_db.?);
         }
+    }
+
+    /// Find out whether other programs hold idle frontends, by opening them.
+    /// Linux offers no gentler test: another process is invisible from inside
+    /// a container. Opening a free frontend powers it up, so every one is
+    /// checked only at startup; afterwards a failed tune reveals a newly held
+    /// frontend and only those are re-checked, where a refusal costs nothing.
+    fn checkUse(self: *Monitor, which: enum { all, held_elsewhere }) void {
+        for (0..dvb.max_adapters) |adapter| for (0..dvb.max_frontends) |frontend| {
+            const adapter_index: u8 = @intCast(adapter);
+            const frontend_index: u8 = @intCast(frontend);
+            const state = self.tuners.snapshot(adapter_index, frontend_index);
+            if (!state.present or state.owner != .idle) continue;
+            if (which == .held_elsewhere and !state.in_use_elsewhere) continue;
+            // The lease keeps DVBZig's own users off it during the check.
+            if (!self.tuners.acquireStream(adapter_index, frontend_index)) continue;
+            const result = dvb.openFrontendForUse(self.io, adapter_index, frontend_index);
+            self.tuners.release(.{ .adapter_index = adapter_index, .frontend_index = frontend_index, .owner = .stream });
+            if (result) |_| {
+                if (self.tuners.noteFree(adapter_index, frontend_index)) log.info("adapter{d}/frontend{d} is free again; no other program is using it", .{ adapter_index, frontend_index });
+            } else |err| if (err == error.DeviceBusy) {
+                if (self.tuners.noteInUseElsewhere(adapter_index, frontend_index)) log.warn("adapter{d}/frontend{d} is in use by another program on this machine (tvheadend, for example); stop it or keep it off that tuner", .{ adapter_index, frontend_index });
+            }
+        };
     }
 
     fn recordSamples(self: *Monitor, db: database.Database) void {

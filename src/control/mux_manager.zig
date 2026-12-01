@@ -60,6 +60,8 @@ pub const Manager = struct {
         frontend_index: u8,
         present: bool,
         scan_eligible: bool,
+        /// Another program has the device open, so DVBZig cannot use it.
+        in_use_elsewhere: bool,
         state: State,
         desired_pin: bool,
         release_requested: bool,
@@ -121,6 +123,10 @@ pub const Manager = struct {
     operation_mutex: std.Io.Mutex = .init,
     intents: [dvb.max_adapters][dvb.max_frontends]Intent = @splat(@splat(.{})),
     revision_counter: u64 = 0,
+    /// Extra tuners a guide job holds and would give up, and how many of them
+    /// viewers are waiting for.
+    yieldable: std.atomic.Value(u32) = .init(0),
+    yield_wanted: std.atomic.Value(u32) = .init(0),
     maintenance_running: bool = false,
     maintenance_worker: ?std.Thread = null,
     /// Set once the data plane has a stable address, so job leases can
@@ -238,12 +244,56 @@ pub const Manager = struct {
     /// Scan and guide jobs have no special path around warm pins; they can
     /// only claim a genuinely idle frontend through this authority.
     pub fn acquireScan(self: *Manager) ?tuner.Manager.Lease {
-        if (self.tuners.acquireScan()) |lease| return lease;
+        return self.acquireScanExcept(&tuner.Manager.Tried.initEmpty());
+    }
+
+    /// The same, for a job that has already been refused by some tuners. See
+    /// `tuner.Manager.acquireScanExcept` for the order.
+    pub fn acquireScanExcept(self: *Manager, tried: *const tuner.Manager.Tried) ?tuner.Manager.Lease {
+        if (self.tuners.acquireScanExcept(tried)) |lease| return lease;
         // A MUX kept tuned only because someone watched it recently must not
         // block a scan or a guide grab.
         const hubs = self.hubs orelse return null;
         if (!hubs.reclaimLingering()) return null;
-        return self.tuners.acquireScan();
+        return self.tuners.acquireScanExcept(tried);
+    }
+
+    /// Claim a tuner that is idle right now, without taking one back from a
+    /// lingering MUX. For the extra tuners of a job that already has one.
+    pub fn acquireIdle(self: *Manager, tried: *const tuner.Manager.Tried) ?tuner.Manager.Lease {
+        return self.tuners.acquireScanExcept(tried);
+    }
+
+    /// The job holding an extra tuner polls this and, on true, lets one go.
+    pub fn takeYieldRequest(self: *Manager) bool {
+        var wanted = self.yield_wanted.load(.monotonic);
+        while (wanted > 0) wanted = self.yield_wanted.cmpxchgWeak(wanted, wanted - 1, .monotonic, .monotonic) orelse return true;
+        return false;
+    }
+
+    /// Call as a job takes (+) or lets go of (-) an extra tuner that a viewer
+    /// may have instead.
+    pub fn countYieldable(self: *Manager, change: enum { taken, released }) void {
+        switch (change) {
+            .taken => _ = self.yieldable.fetchAdd(1, .monotonic),
+            // Nothing left to ask for once the last is gone.
+            .released => if (self.yieldable.fetchSub(1, .monotonic) == 1) self.yield_wanted.store(0, .monotonic),
+        }
+    }
+
+    fn requestYield(self: *Manager) bool {
+        if (self.yieldable.load(.monotonic) <= self.yield_wanted.load(.monotonic)) return false;
+        _ = self.yield_wanted.fetchAdd(1, .monotonic);
+        return true;
+    }
+
+    /// Call when opening a leased frontend failed. A lease rules out every
+    /// path in this process, so "busy" means another program has the device.
+    pub fn noteOpenFailure(self: *Manager, adapter_index: u8, frontend_index: u8, err: anyerror) void {
+        if (err != error.DeviceBusy) return;
+        if (self.tuners.noteInUseElsewhere(adapter_index, frontend_index)) {
+            log.warn("adapter{d}/frontend{d} is in use by another program on this machine (tvheadend, for example); stop it or keep it off that tuner", .{ adapter_index, frontend_index });
+        }
     }
 
     pub fn release(self: *Manager, lease: tuner.Manager.Lease) void {
@@ -265,6 +315,7 @@ pub const Manager = struct {
         const started_ms = std.Io.Clock.awake.now(self.io).toMilliseconds();
         var tried: std.StaticBitSet(dvb.max_adapters * dvb.max_frontends) = .initEmpty();
         var reclaimed = false;
+        var yield_deadline_ms: ?i64 = null;
         var last_error: ?anyerror = null;
         while (true) {
             switch (self.claimForService(hubs, target, pmt_pid, &tried)) {
@@ -283,6 +334,7 @@ pub const Manager = struct {
                     } else |err| {
                         self.tuners.release(.{ .adapter_index = id.adapter_index, .frontend_index = id.frontend_index, .owner = .stream });
                         log.warn("adapter{d}/frontend{d} could not serve {f}: {s}; another free frontend is tried if there is one", .{ id.adapter_index, id.frontend_index, logging.mhz(target.frequency_hz), @errorName(err) });
+                        self.noteOpenFailure(id.adapter_index, id.frontend_index, err);
                         last_error = err;
                     }
                 },
@@ -292,6 +344,15 @@ pub const Manager = struct {
                         reclaimed = true;
                         continue;
                     }
+                    const now_ms = std.Io.Clock.awake.now(self.io).toMilliseconds();
+                    if (yield_deadline_ms == null and self.requestYield()) {
+                        log.info("every frontend was busy; asked the guide refresh for one to serve {f}", .{logging.mhz(target.frequency_hz)});
+                        yield_deadline_ms = now_ms + yield_wait_ms;
+                    }
+                    if (yield_deadline_ms) |deadline| if (now_ms < deadline) {
+                        std.Io.sleep(self.io, std.Io.Duration.fromMilliseconds(20), .awake) catch return error.NoAvailableFrontend;
+                        continue;
+                    };
                     if (last_error) |err| {
                         if (err == error.NoSignalLock) return error.TuneFailed;
                     }
@@ -302,6 +363,9 @@ pub const Manager = struct {
     }
 
     const attach_wait_ms = 6000;
+    /// A guide job notices within its 100 ms poll, then stores what it has
+    /// and closes the frontend.
+    const yield_wait_ms = 4000;
 
     const Claim = union(enum) {
         joined: mux_stream.ClientHandle,
@@ -525,6 +589,9 @@ fn makeSnapshot(id: Manager.FrontendId, frontend: tuner.Manager.FrontendSnapshot
         .frontend_index = id.frontend_index,
         .present = frontend.present,
         .scan_eligible = frontend.present and frontend.terrestrial and frontend.has_demux and frontend.has_dvr,
+        // Only while DVBZig is not using it itself: a lease that is serving
+        // proves the other program let go before a re-check noticed.
+        .in_use_elsewhere = frontend.in_use_elsewhere and frontend.owner == .idle,
         .state = .idle,
         .desired_pin = intent.desired,
         .release_requested = intent.release_requested,
@@ -617,4 +684,21 @@ test "idle topology is exposed through one control-plane snapshot" {
     try std.testing.expectEqual(@as(usize, 1), state.len);
     try std.testing.expectEqual(Manager.State.idle, state[0].state);
     try std.testing.expect(!state[0].desired_pin);
+}
+
+test "a yield is asked of each extra tuner at most once" {
+    var tuners = tuner.Manager.init(std.testing.io);
+    var manager = Manager.init(std.testing.io, &tuners);
+    defer manager.deinit();
+    try std.testing.expect(!manager.requestYield());
+    manager.countYieldable(.taken);
+    try std.testing.expect(!manager.takeYieldRequest());
+    try std.testing.expect(manager.requestYield());
+    try std.testing.expect(!manager.requestYield());
+    try std.testing.expect(manager.takeYieldRequest());
+    try std.testing.expect(!manager.takeYieldRequest());
+    // A request nobody took must not outlive the job.
+    try std.testing.expect(manager.requestYield());
+    manager.countYieldable(.released);
+    try std.testing.expect(!manager.takeYieldRequest());
 }

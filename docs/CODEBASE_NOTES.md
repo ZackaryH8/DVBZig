@@ -168,7 +168,11 @@ Tables: `users`, `app_settings`, `multiplexes`, `channels`, `tuner_pins`,
   by `(original_network_id, transport_stream_id, service_id)` — so rescans
   update rather than duplicate.
 - EIT upsert is idempotent on `(source_id, channel_id, event_id, start_at)` and
-  only inserts when the channel already exists (`WHERE EXISTS`).
+  only inserts when the channel already exists (`WHERE EXISTS`). A guide grab
+  then replaces each three-hour EIT segment that arrived whole
+  (`psi/EitSchedule.zig`, `removeDroppedProgrammes`); parts that did not arrive
+  whole are only added to. It also learns CRID authorities from SDT actual and
+  other.
 - Signal samples are pruned to 7 days on every write.
 - The connection uses WAL and a busy timeout. The adapter-only `tuner_pins`
   table is migrated transactionally to `{adapter_index, frontend_index}`;

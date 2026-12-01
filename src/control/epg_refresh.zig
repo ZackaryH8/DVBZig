@@ -25,16 +25,22 @@ pub const State = struct {
     current_frequency_hz: u32 = 0,
     error_message: [96]u8 = @splat(0),
     error_len: u8 = 0,
+    /// Counts runs, so an observer can tell a new failure from one it has
+    /// already dealt with.
+    run: u32 = 0,
 
     pub fn errorMessage(self: *const State) []const u8 {
         return self.error_message[0..self.error_len];
     }
 };
 
+const Todo = std.StaticBitSet(dvb.max_scan_targets);
+
 /// Re-reads the broadcast schedule from multiplexes that are already known to
-/// be receivable. Like the scanner, one worker at a time holds one frontend
-/// lease and the state is fixed-size so an HTTP status route can snapshot it
-/// mid-run.
+/// be receivable. Like the scanner, one run at a time, and the state is fixed-size
+/// so an HTTP status route can snapshot it mid-run. A run spreads the
+/// multiplexes over every idle tuner, and gives up all but one of them to
+/// viewers who need one.
 pub const Manager = struct {
     io: std.Io,
     data_dir: []const u8,
@@ -45,6 +51,10 @@ pub const Manager = struct {
     muxes: *mux_control.Manager,
     lease: ?mux_control.Manager.JobLease = null,
     plan: dvb.ScanPlan = .{},
+    /// What is left of the plan, and which tuners have failed this run.
+    todo: Todo = .initEmpty(),
+    tried: tuner.Manager.Tried = .initEmpty(),
+    removed: u32 = 0,
 
     pub fn init(io: std.Io, data_dir: []const u8, muxes: *mux_control.Manager) Manager {
         return .{ .io = io, .data_dir = data_dir, .muxes = muxes };
@@ -84,14 +94,19 @@ pub const Manager = struct {
             return error.NoAvailableTuner;
         };
         log.info("{t} guide refresh started on adapter{d}/frontend{d} across {d} multiplex(es)", .{ trigger, lease.adapter_index, lease.frontend_index, plan.len });
-        self.state = .{ .status = .running, .trigger = trigger, .total = plan.len };
+        const run = self.state.run +% 1;
+        self.state = .{ .status = .running, .trigger = trigger, .total = plan.len, .run = run };
         self.cancel_requested = false;
         self.plan = plan;
+        self.todo = .initEmpty();
+        for (0..plan.len) |index| self.todo.set(index);
+        self.tried = .initEmpty();
+        self.removed = 0;
         self.lease = lease;
         self.worker = std.Thread.spawn(.{}, workerMain, .{self}) catch |err| {
             self.muxes.release(lease);
             self.lease = null;
-            self.state = .{ .status = .failed, .trigger = trigger };
+            self.state = .{ .status = .failed, .trigger = trigger, .run = run };
             return err;
         };
     }
@@ -115,53 +130,199 @@ pub const Manager = struct {
         self.mutex.lockUncancelable(self.io);
         const lease = self.lease;
         self.mutex.unlock(self.io);
-        const active_lease = lease orelse {
+        var active_lease: ?mux_control.Manager.JobLease = lease orelse {
             self.finishFailure("NoRefreshLease");
             return;
         };
         defer {
-            self.muxes.release(active_lease);
+            if (active_lease) |held| self.muxes.release(held);
             self.mutex.lockUncancelable(self.io);
             self.lease = null;
             self.mutex.unlock(self.io);
         }
 
-        // The worker owns its connection for the whole run. Events are stored
-        // multiplex by multiplex as they arrive, so a run that is cancelled
-        // part way through still keeps the schedule it already read.
-        const db = database.Database.init(std.heap.c_allocator, self.io, self.data_dir) catch |err| {
-            self.finishFailure(@errorName(err));
-            return;
-        };
-        defer db.deinit();
+        // Extra tuners are only a speed-up: take what is idle, and go on
+        // without any that cannot start.
+        var helpers: [dvb.max_scan_targets]std.Thread = undefined;
+        var helper_count: usize = 0;
+        while (helper_count + 1 < self.plan.len) {
+            const extra = self.muxes.acquireIdle(&.initEmpty()) orelse break;
+            self.muxes.countYieldable(.taken);
+            helpers[helper_count] = std.Thread.spawn(.{}, helperMain, .{ self, extra }) catch {
+                self.muxes.countYieldable(.released);
+                self.muxes.release(extra);
+                break;
+            };
+            helper_count += 1;
+            log.info("adapter{d}/frontend{d} is helping with the guide refresh", .{ extra.adapter_index, extra.frontend_index });
+        }
 
-        var run = Run{ .manager = self, .db = db };
-        const summary = dvb.refreshEpgOnFrontend(std.heap.c_allocator, self.io, active_lease.adapter_index, active_lease.frontend_index, self.plan.slice(), .{
-            .context = &run,
-            .on_progress = Run.onProgress,
-            .on_events = Run.onEvents,
-        }) catch |err| {
-            db.recordEpgRefreshError(@errorName(err)) catch {};
-            self.finishFailure(@errorName(err));
+        var outcome = self.collect(&active_lease, .main);
+        for (helpers[0..helper_count]) |thread| thread.join();
+        // A helper may have handed back its multiplex after this worker ran
+        // out of them, or left tuners free that this one can go on with.
+        while (outcome != .cancelled and self.remaining() > 0) {
+            if (active_lease == null) active_lease = self.acquireNext() orelse break;
+            const before = self.remaining();
+            outcome = self.collect(&active_lease, .main);
+            // Nothing left that this tuner can receive, or a failure that is
+            // not the tuner's.
+            if (self.remaining() >= before and active_lease != null) break;
+        }
+        // This worker's tuner failed, but the helpers read everything.
+        if (outcome == .failed and self.remaining() == 0) outcome = .done;
+        if (outcome == .failed) {
+            // Every tuner has had its turn.
+            self.mutex.lockUncancelable(self.io);
+            const message = self.state.error_message;
+            const length = self.state.error_len;
+            self.mutex.unlock(self.io);
+            if (database.Database.init(std.heap.c_allocator, self.io, self.data_dir)) |db| {
+                defer db.deinit();
+                db.recordEpgRefreshError(message[0..length]) catch {};
+            } else |_| {}
+            self.finishFailure(message[0..length]);
             return;
-        };
+        }
 
         self.mutex.lockUncancelable(self.io);
-        self.state.checked = summary.checked;
-        self.state.locked_muxes = summary.locked;
-        self.state.status = if (summary.cancelled) .cancelled else .complete;
-        const stored = self.state.events_stored;
+        // Multiplexes no tuner here can receive are done with too.
+        if (outcome == .done) self.state.checked = self.state.total;
+        self.state.error_len = 0;
+        self.state.status = if (outcome == .cancelled) .cancelled else .complete;
+        const final = self.state;
+        const removed = self.removed;
         self.mutex.unlock(self.io);
-        log.info("guide refresh {s} in {f}: {d} of {d} multiplex(es) locked, {d} programme(s) stored", .{
-            if (summary.cancelled) "cancelled" else "finished",
+        log.info("guide refresh {s} in {f}: {d} of {d} multiplex(es) locked, {d} programme(s) stored, {d} no longer scheduled removed", .{
+            if (outcome == .cancelled) "cancelled" else "finished",
             logging.duration(std.Io.Clock.awake.now(self.io).toMilliseconds() - started_ms),
-            summary.locked,
-            summary.checked,
-            stored,
+            final.locked_muxes,
+            final.total,
+            final.events_stored,
+            removed,
         });
-        if (!summary.cancelled and summary.checked > 0 and summary.locked == 0) {
+        if (outcome == .done and final.locked_muxes == 0) {
             log.warn("the guide refresh locked no multiplexes: check the aerial and tuner", .{});
         }
+    }
+
+    const Role = enum { main, helper };
+    const Outcome = enum { done, cancelled, yielded, failed };
+
+    fn helperMain(self: *Manager, lease: mux_control.Manager.JobLease) void {
+        var active: ?mux_control.Manager.JobLease = lease;
+        _ = self.collect(&active, .helper);
+        if (active) |held| self.muxes.release(held);
+        self.muxes.countYieldable(.released);
+    }
+
+    /// Read multiplexes from the shared list until none is left that the tuner
+    /// can receive. A tuner that fails is released and not used again this
+    /// run; its multiplex goes back on the list. The main worker then moves to
+    /// the next free tuner, and fails when there is none. A helper just stops.
+    fn collect(self: *Manager, active_lease: *?mux_control.Manager.JobLease, role: Role) Outcome {
+        // Each worker owns its connection. Events are stored multiplex by
+        // multiplex as they arrive, so a run that is cancelled part way
+        // through still keeps the schedule it already read.
+        const db = database.Database.init(std.heap.c_allocator, self.io, self.data_dir) catch |err| {
+            self.noteError(err);
+            return .failed;
+        };
+        defer db.deinit();
+        var run = Run{ .manager = self, .db = db, .role = role };
+        defer {
+            self.mutex.lockUncancelable(self.io);
+            self.removed += run.removed;
+            self.mutex.unlock(self.io);
+        }
+        while (active_lease.*) |held| {
+            if (self.cancelRequested()) return .cancelled;
+            const index = self.takeTarget(self.muxes.tuners.snapshot(held.adapter_index, held.frontend_index).dvbt2) orelse return .done;
+            var summary = dvb.EpgSummary{ .total = 1 };
+            dvb.refreshEpgOnFrontend(std.heap.c_allocator, self.io, held.adapter_index, held.frontend_index, self.plan.slice()[index..][0..1], .{
+                .context = &run,
+                .on_progress = Run.onProgress,
+                .on_events = Run.onEvents,
+                .on_authorities = Run.onAuthorities,
+                .on_segments = Run.onSegments,
+            }, &summary) catch |err| {
+                self.returnTarget(index);
+                self.noteError(err);
+                self.mutex.lockUncancelable(self.io);
+                self.tried.set(tuner.Manager.triedIndex(held));
+                self.mutex.unlock(self.io);
+                self.muxes.release(held);
+                active_lease.* = null;
+                self.muxes.noteOpenFailure(held.adapter_index, held.frontend_index, err);
+                if (self.cancelRequested()) return .cancelled;
+                if (role == .main) active_lease.* = self.acquireNext();
+                if (active_lease.*) |next| {
+                    log.warn("adapter{d}/frontend{d} could not collect the guide ({s}); continuing on adapter{d}/frontend{d}", .{ held.adapter_index, held.frontend_index, @errorName(err), next.adapter_index, next.frontend_index });
+                    continue;
+                }
+                log.warn("adapter{d}/frontend{d} could not collect the guide ({s})", .{ held.adapter_index, held.frontend_index, @errorName(err) });
+                return .failed;
+            };
+            if (summary.cancelled) {
+                self.returnTarget(index);
+                if (!run.yielded) return .cancelled;
+                log.info("the guide refresh gave adapter{d}/frontend{d} up to a viewer", .{ held.adapter_index, held.frontend_index });
+                return .yielded;
+            }
+            self.mutex.lockUncancelable(self.io);
+            self.state.checked += 1;
+            self.state.locked_muxes += summary.locked;
+            self.mutex.unlock(self.io);
+        }
+        return .failed;
+    }
+
+    fn acquireNext(self: *Manager) ?mux_control.Manager.JobLease {
+        self.mutex.lockUncancelable(self.io);
+        const tried = self.tried;
+        self.mutex.unlock(self.io);
+        return self.muxes.acquireScanExcept(&tried);
+    }
+
+    /// The next multiplex on the list that the tuner can receive.
+    fn takeTarget(self: *Manager, dvbt2: bool) ?usize {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        var indexes = self.todo.iterator(.{});
+        while (indexes.next()) |index| {
+            if (!dvbt2 and self.plan.slice()[index].delivery_system == dvb.sys_dvbt2) continue;
+            self.todo.unset(index);
+            return index;
+        }
+        return null;
+    }
+
+    fn returnTarget(self: *Manager, index: usize) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.todo.set(index);
+    }
+
+    fn remaining(self: *Manager) usize {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.todo.count();
+    }
+
+    /// Kept for if the run fails as a whole; it may yet succeed.
+    fn noteError(self: *Manager, err: anyerror) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const message = @errorName(err);
+        const length = @min(message.len, self.state.error_message.len);
+        @memcpy(self.state.error_message[0..length], message[0..length]);
+        self.state.error_len = @intCast(length);
+    }
+
+    fn cancelRequested(self: *Manager) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.cancel_requested;
     }
 
     fn finishFailure(self: *Manager, message: []const u8) void {
@@ -180,13 +341,21 @@ pub const Manager = struct {
 const Run = struct {
     manager: *Manager,
     db: database.Database,
+    role: Manager.Role,
+    /// Stopped because a viewer needed the tuner.
+    yielded: bool = false,
+    /// Programmes taken out because the broadcaster dropped or moved them.
+    removed: u32 = 0,
 
     fn onProgress(context: ?*anyopaque, progress: dvb.EpgProgress) bool {
         const self: *Run = @ptrCast(@alignCast(context orelse return false));
         self.manager.mutex.lockUncancelable(self.manager.io);
         defer self.manager.mutex.unlock(self.manager.io);
         if (self.manager.cancel_requested or self.manager.state.status != .running) return false;
-        self.manager.state.checked = progress.checked;
+        if (self.role == .helper and self.manager.muxes.takeYieldRequest()) {
+            self.yielded = true;
+            return false;
+        }
         self.manager.state.current_frequency_hz = progress.frequency_hz;
         return true;
     }
@@ -194,17 +363,34 @@ const Run = struct {
     /// A batch that cannot be stored is reported and dropped rather than
     /// failing the run: the remaining multiplexes are still worth reading, and
     /// the error is durable on the source row.
-    fn onEvents(context: ?*anyopaque, events: []const psi.EitEvent) u32 {
-        const self: *Run = @ptrCast(@alignCast(context orelse return 0));
+    fn onEvents(context: ?*anyopaque, events: []const psi.EitEvent) ?u32 {
+        const self: *Run = @ptrCast(@alignCast(context orelse return null));
         const stored = self.db.upsertBroadcastEitEvents(events) catch |err| {
             log.warn("unable to store {d} EIT events: {s}", .{ events.len, @errorName(err) });
             self.db.recordEpgRefreshError(@errorName(err)) catch {};
-            return 0;
+            return null;
         };
         self.manager.mutex.lockUncancelable(self.manager.io);
         defer self.manager.mutex.unlock(self.manager.io);
         self.manager.state.events_stored += stored;
         return stored;
+    }
+
+    fn onAuthorities(context: ?*anyopaque, authorities: []const psi.EitSchedule.Authority) void {
+        const self: *Run = @ptrCast(@alignCast(context orelse return));
+        self.db.setDefaultAuthorities(authorities) catch |err| {
+            log.warn("unable to store CRID authorities: {s}", .{@errorName(err)});
+        };
+    }
+
+    /// Failing here leaves outdated programmes behind, not a gap, so the run
+    /// goes on.
+    fn onSegments(context: ?*anyopaque, segments: []const psi.EitSchedule.Segment) void {
+        const self: *Run = @ptrCast(@alignCast(context orelse return));
+        self.removed += self.db.removeDroppedProgrammes(segments) catch |err| {
+            log.warn("unable to remove programmes that are no longer scheduled: {s}", .{@errorName(err)});
+            return;
+        };
     }
 };
 
@@ -233,6 +419,46 @@ pub fn receivedPlan(db: database.Database) !dvb.ScanPlan {
     return if (narrowed.len == 0) selected else narrowed;
 }
 
+/// When to try again after a failed grab. A grab claims its slot as it starts,
+/// so without this one busy moment would leave the guide a whole day older.
+/// The waits grow so a tuner that stays busy is not asked for every minute,
+/// and stop growing at an hour so the guide recovers soon after it is free.
+const Retry = struct {
+    const delays_minutes = [_]u8{ 5, 15, 30, 60 };
+
+    failures: u8 = 0,
+    at: ?i64 = null,
+    seen_run: u32 = 0,
+
+    /// Take in the latest run. Answers the wait when it is a new failure.
+    fn observe(self: *Retry, state: State, now: i64) ?i64 {
+        if (state.run == self.seen_run) return null;
+        switch (state.status) {
+            .idle, .running => return null,
+            // Cancelling is the operator's decision; don't overrule it.
+            .complete, .cancelled => {
+                self.* = .{ .seen_run = state.run };
+                return null;
+            },
+            .failed => {
+                self.seen_run = state.run;
+                self.failed(now);
+                return self.at.? - now;
+            },
+        }
+    }
+
+    fn failed(self: *Retry, now: i64) void {
+        const delay = delays_minutes[@min(self.failures, delays_minutes.len - 1)];
+        self.failures +|= 1;
+        self.at = now + @as(i64, delay) * 60;
+    }
+
+    fn due(self: Retry, now: i64) bool {
+        return if (self.at) |at| now >= at else false;
+    }
+};
+
 /// Starts owed grabs without an operator present. Polling once a minute is
 /// enough for a schedule expressed in whole minutes and keeps the wake-up cost
 /// negligible; the alternative, sleeping until the next due time, would have to
@@ -252,6 +478,8 @@ pub const Scheduler = struct {
     /// tuner busy with recordings, no transmitter chosen) is logged once
     /// rather than every minute. Only touched by the worker thread.
     reported: ?[]const u8 = null,
+    /// Only touched by the worker thread.
+    retry: Retry = .{},
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, data_dir: []const u8, refreshes: *Manager, scans: *scan.Manager) Scheduler {
         return .{ .allocator = allocator, .io = io, .data_dir = data_dir, .refreshes = refreshes, .scans = scans };
@@ -280,6 +508,8 @@ pub const Scheduler = struct {
             return;
         };
         defer db.deinit();
+        // A restart forgets the failed run but not that it failed.
+        if (db.epgLastRefreshFailed() catch false) self.retry.failed(self.nowSeconds());
         while (self.isRunning()) {
             // Slept a second at a time so shutdown does not wait out a whole
             // tick before the process can exit.
@@ -300,7 +530,11 @@ pub const Scheduler = struct {
     }
 
     fn tick(self: *Scheduler, db: database.Database) void {
-        if (self.refreshes.snapshot().status == .running) return;
+        const last = self.refreshes.snapshot();
+        if (last.status == .running) return;
+        if (self.retry.observe(last, self.nowSeconds())) |delay_seconds| {
+            log.info("the guide refresh will be tried again in {d} minutes", .{@divTrunc(delay_seconds, 60)});
+        }
         // A scan re-reads EIT as part of its own service pass and wants every
         // free tuner while it does. Let it finish; the grab stays due.
         if (self.scans.snapshot().status == .running) return;
@@ -310,7 +544,8 @@ pub const Scheduler = struct {
             return;
         };
         defer schedule.deinit(self.allocator);
-        if (schedule.mode == .off or !schedule.due) {
+        const retry_due = self.retry.due(self.nowSeconds());
+        if (schedule.mode == .off or (!schedule.due and !retry_due)) {
             // Nothing is due, so whatever was reported has passed; the next
             // due refresh reports its own problems afresh.
             self.reported = null;
@@ -342,6 +577,10 @@ pub const Scheduler = struct {
         db.markEpgRefreshStarted() catch |err| {
             log.warn("unable to record the guide refresh start time: {s}", .{@errorName(err)});
         };
+    }
+
+    fn nowSeconds(self: *Scheduler) i64 {
+        return std.Io.Clock.awake.now(self.io).toSeconds();
     }
 
     /// Log a scheduler problem the first time it appears. `format` identifies
@@ -404,4 +643,50 @@ test "a refusal leaves the previous run's result on screen" {
     const state = manager.snapshot();
     try std.testing.expectEqual(Status.complete, state.status);
     try std.testing.expectEqual(@as(u32, 4210), state.events_stored);
+}
+
+test "a failed grab is retried after growing waits, until one completes" {
+    var retry = Retry{};
+    var now: i64 = 1000;
+    for ([_]i64{ 5, 15, 30, 60, 60 }, 1..) |minutes, run| {
+        const state = State{ .status = .failed, .run = @intCast(run) };
+        try std.testing.expectEqual(@as(?i64, minutes * 60), retry.observe(state, now));
+        // The same failure seen on later ticks must not push the retry back.
+        try std.testing.expectEqual(@as(?i64, null), retry.observe(state, now + 60));
+        try std.testing.expect(!retry.due(now + minutes * 60 - 1));
+        now += minutes * 60;
+        try std.testing.expect(retry.due(now));
+    }
+    try std.testing.expectEqual(@as(?i64, null), retry.observe(.{ .status = .complete, .run = 6 }, now));
+    try std.testing.expect(!retry.due(now + 86_400));
+    try std.testing.expectEqual(@as(?i64, 300), retry.observe(.{ .status = .failed, .run = 7 }, now));
+}
+
+test "a cancelled grab is not retried" {
+    var retry = Retry{};
+    _ = retry.observe(.{ .status = .failed, .run = 1 }, 0);
+    _ = retry.observe(.{ .status = .cancelled, .run = 2 }, 400);
+    try std.testing.expect(!retry.due(86_400));
+}
+
+test "a DVB-T tuner is never handed a DVB-T2 multiplex" {
+    var tuners = tuner.Manager.init(std.testing.io);
+    var muxes = mux_control.Manager.init(std.testing.io, &tuners);
+    defer muxes.deinit();
+    var manager = Manager.init(std.testing.io, "/tmp", &muxes);
+    defer manager.deinit();
+    const base = dvb.ScanTarget{ .label = "", .frequency_hz = 530_000_000, .delivery_system = dvb.sys_dvbt2, .code_rate_hp = 2, .modulation = 3, .transmission_mode = 1, .guard_interval = 0 };
+    var dvbt = base;
+    dvbt.delivery_system = dvb.sys_dvbt;
+    dvbt.frequency_hz = 482_000_000;
+    try manager.plan.appendUnique(base);
+    try manager.plan.appendUnique(dvbt);
+    manager.todo.set(0);
+    manager.todo.set(1);
+    try std.testing.expectEqual(@as(?usize, 1), manager.takeTarget(false));
+    try std.testing.expectEqual(@as(?usize, null), manager.takeTarget(false));
+    try std.testing.expectEqual(@as(?usize, 0), manager.takeTarget(true));
+    manager.returnTarget(1);
+    try std.testing.expectEqual(@as(usize, 1), manager.remaining());
+    try std.testing.expectEqual(@as(?usize, 1), manager.takeTarget(true));
 }

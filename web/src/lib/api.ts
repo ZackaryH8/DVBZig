@@ -247,6 +247,8 @@ export interface OperationalFrontend {
   frontend_index: number;
   present: boolean;
   scan_eligible: boolean;
+  /// Another program on the server holds this tuner.
+  in_use_elsewhere: boolean;
   state: OperationalFrontendState;
   desired_warm_pin: boolean;
   release_requested: boolean;

@@ -1,5 +1,5 @@
-import type { AppSettings, KnownChannel, OperationalSnapshot } from './api';
-import { ago, discoveryProblem } from './format';
+import type { AppSettings, EpgRefreshStatus, EpgSource, KnownChannel, OperationalSnapshot } from './api';
+import { ago, discoveryProblem, hoursSince } from './format';
 
 export interface Issue {
   id: string;
@@ -15,6 +15,8 @@ export function issues(input: {
   operations: OperationalSnapshot | null;
   settings: AppSettings | null;
   channels: KnownChannel[];
+  epgSources: EpgSource[];
+  epg: EpgRefreshStatus | null;
   catalogueLoaded: boolean;
   isAdmin: boolean;
 }): Issue[] {
@@ -37,11 +39,15 @@ export function issues(input: {
       action: isAdmin ? { label: 'Find channels', href: 'setup' } : undefined,
     });
   }
+  const guide = guideIssue(input.epgSources, input.epg, isAdmin);
+  if (guide && input.catalogueLoaded && channels.length > 0) list.push(guide);
   if (!operations) return list;
   for (const frontend of operations.frontends) {
     const name = `Tuner ${frontend.adapter_index + 1}`;
     if (frontend.state === 'unavailable') {
       list.push({ id: `tuner-${frontend.adapter_index}-gone`, tone: 'danger', title: `${name} is disconnected`, detail: 'Check that the USB tuner is plugged in. Its saved settings are kept.', action: { label: 'View tuners', href: 'tuners' } });
+    } else if (frontend.in_use_elsewhere) {
+      list.push({ id: `tuner-${frontend.adapter_index}-elsewhere`, tone: 'warning', title: `${name} is in use by another program`, detail: 'Something else on the server, such as tvheadend, has this tuner open, so DVBZig cannot use it. Stop that program or keep it off this tuner.', action: { label: 'View tuners', href: 'tuners' } });
     } else if (frontend.state === 'failed') {
       list.push({ id: `tuner-${frontend.adapter_index}-failed`, tone: 'danger', title: `${name} has a problem`, detail: frontend.error || 'It could not be made ready.', action: { label: 'View tuners', href: 'tuners' } });
     } else if (frontend.state === 'recovering') {
@@ -89,4 +95,23 @@ export function issues(input: {
     });
   }
   return list;
+}
+
+/// The broadcast guide reaches eight days ahead, so an old one still looks
+/// fine for days while it quietly runs out. Warn well before that: once it
+/// has missed a day and a half, or one and a half of a longer interval.
+function guideIssue(sources: EpgSource[], epg: EpgRefreshStatus | null, isAdmin: boolean): Issue | null {
+  const source = sources.find((item) => item.kind === 'broadcast_eit');
+  if (!source?.last_success_at || epg?.status === 'running') return null;
+  const interval = epg?.schedule.mode === 'interval' ? epg.schedule.interval_hours : 24;
+  const age = hoursSince(source.last_success_at);
+  if (age === null || age < Math.max(36, interval * 1.5)) return null;
+  const why = source.last_error === 'DeviceBusy' ? ' The last try failed because another program was using the tuner.' : source.last_error ? ` The last try failed: ${source.last_error}.` : '';
+  return {
+    id: 'guide-old',
+    tone: age > 144 ? 'danger' : 'warning',
+    title: 'The programme guide is out of date',
+    detail: `It was last updated ${ago(source.last_success_at)}.${why}${epg?.schedule.mode === 'off' ? ' Automatic updates are off.' : ''}`,
+    action: isAdmin ? { label: 'Update guide', href: 'settings/guide' } : undefined,
+  };
 }

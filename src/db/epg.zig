@@ -7,6 +7,7 @@ const Database = @import("Database.zig");
 const columnTextDup = @import("Database.zig").columnTextDup;
 const epg_retention_floor = @import("Database.zig").epg_retention_floor;
 const channelId = @import("catalogue.zig").channelId;
+const bindInt64 = @import("statement.zig").bindInt64;
 const bindInt = @import("statement.zig").bindInt;
 const bindOptionalText = @import("statement.zig").bindOptionalText;
 const bindText = @import("statement.zig").bindText;
@@ -76,6 +77,23 @@ pub const EpgProgramme = struct {
 
 pub fn epgProgrammeCount(self: Database) !u32 {
     return self.countRows("epg_programmes");
+}
+
+/// Unix seconds of the latest stored broadcast guide data, or null when there
+/// has never been any.
+pub fn epgLastSuccess(self: Database) !?i64 {
+    const statement = try self.prepare("SELECT CAST(strftime('%s', last_success_at) AS INTEGER) FROM epg_sources WHERE id = 'broadcast-eit';");
+    defer _ = c.sqlite3_finalize(statement);
+    if (c.sqlite3_step(statement) != c.SQLITE_ROW) return null;
+    if (c.sqlite3_column_type(statement, 0) == c.SQLITE_NULL) return null;
+    return c.sqlite3_column_int64(statement, 0);
+}
+
+/// Whether the latest guide grab ended in an error that no later one cleared.
+pub fn epgLastRefreshFailed(self: Database) !bool {
+    const statement = try self.prepare("SELECT last_error IS NOT NULL FROM epg_sources WHERE id = 'broadcast-eit';");
+    defer _ = c.sqlite3_finalize(statement);
+    return c.sqlite3_step(statement) == c.SQLITE_ROW and c.sqlite3_column_int(statement, 0) != 0;
 }
 
 /// Schedule-source status is safe for all authenticated operators. It is
@@ -218,6 +236,68 @@ pub fn upsertBroadcastEitEvents(self: Database, events: []const psi.EitEvent) !u
     }
     try self.exec("COMMIT;");
     return inserted;
+}
+
+/// Learn each service's CRID authority from a guide grab. A scan records it
+/// too, but a catalogue scanned before CRIDs were read has none.
+pub fn setDefaultAuthorities(self: Database, authorities: []const psi.EitSchedule.Authority) !void {
+    try self.exec("BEGIN IMMEDIATE;");
+    errdefer self.exec("ROLLBACK;") catch {};
+    const statement = try self.prepare("UPDATE channels SET default_authority = ?1 WHERE id = ?2 AND default_authority IS NOT ?1;");
+    defer _ = c.sqlite3_finalize(statement);
+    for (authorities) |item| {
+        var buffer: [72]u8 = undefined;
+        try bindText(statement, 1, item.authority.slice());
+        try bindText(statement, 2, try channelId(&buffer, item.service.original_network_id, item.service.transport_stream_id, item.service.service_id));
+        if (c.sqlite3_step(statement) != c.SQLITE_DONE) return error.DatabaseError;
+        try resetStatement(statement);
+    }
+    try self.exec("COMMIT;");
+}
+
+/// Delete upcoming programmes that a schedule segment received whole does not
+/// contain: the broadcaster moved or dropped them. Programmes already under
+/// way or over are left alone, because broadcasters stop sending those, and so
+/// is every part of the schedule not covered by a whole segment.
+///
+/// Answers how many were deleted.
+pub fn removeDroppedProgrammes(self: Database, segments: []const psi.EitSchedule.Segment) !u32 {
+    try self.exec("BEGIN IMMEDIATE;");
+    errdefer self.exec("ROLLBACK;") catch {};
+    const find = try self.prepare(
+        "SELECT id, event_id, CAST(strftime('%s', start_at) AS INTEGER) FROM epg_programmes " ++
+            "WHERE source_id = 'broadcast-eit' AND channel_id = ?1 " ++
+            "AND start_at >= strftime('%Y-%m-%dT%H:%M:%SZ', ?2, 'unixepoch') " ++
+            "AND start_at < strftime('%Y-%m-%dT%H:%M:%SZ', ?3, 'unixepoch') " ++
+            "AND start_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now');",
+    );
+    defer _ = c.sqlite3_finalize(find);
+    const remove = try self.prepare("DELETE FROM epg_programmes WHERE id = ?;");
+    defer _ = c.sqlite3_finalize(remove);
+    var removed: u32 = 0;
+    for (segments) |segment| {
+        var buffer: [72]u8 = undefined;
+        try bindText(find, 1, try channelId(&buffer, segment.service.original_network_id, segment.service.transport_stream_id, segment.service.service_id));
+        try bindInt64(find, 2, segment.start);
+        try bindInt64(find, 3, segment.start + psi.EitSchedule.segment_seconds);
+        rows: while (true) {
+            const status = c.sqlite3_step(find);
+            if (status == c.SQLITE_DONE) break;
+            if (status != c.SQLITE_ROW) return error.DatabaseError;
+            const event_id = c.sqlite3_column_int64(find, 1);
+            const start = c.sqlite3_column_int64(find, 2);
+            for (segment.showings) |showing| {
+                if (showing.event_id == event_id and showing.start == start) continue :rows;
+            }
+            try bindText(remove, 1, std.mem.span(c.sqlite3_column_text(find, 0) orelse return error.DatabaseError));
+            if (c.sqlite3_step(remove) != c.SQLITE_DONE) return error.DatabaseError;
+            try resetStatement(remove);
+            removed += 1;
+        }
+        try resetStatement(find);
+    }
+    try self.exec("COMMIT;");
+    return removed;
 }
 
 pub fn listGuide(self: Database, channel_id: ?[]const u8, from: []const u8, to: []const u8) ![]EpgProgramme {
@@ -577,4 +657,88 @@ test "EIT CRIDs resolve against the channel's default authority and group a seri
         std.testing.allocator.free(after);
     }
     try std.testing.expectEqual(@as(usize, 3), after.len);
+}
+
+test "the guide's last success and failure can be read back" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path_len = try tmp.dir.realPath(std.testing.io, &path_buffer);
+    const database = try Database.init(std.testing.allocator, std.testing.io, path_buffer[0..path_len]);
+    defer database.deinit();
+    try std.testing.expectEqual(@as(?i64, null), try database.epgLastSuccess());
+    try std.testing.expect(!try database.epgLastRefreshFailed());
+    try database.recordEpgRefreshError("DeviceBusy");
+    try std.testing.expect(try database.epgLastRefreshFailed());
+    try database.exec("UPDATE epg_sources SET last_success_at = '2026-11-28 12:09:03', last_error = NULL WHERE id = 'broadcast-eit';");
+    try std.testing.expectEqual(@as(?i64, 1795867743), try database.epgLastSuccess());
+    try std.testing.expect(!try database.epgLastRefreshFailed());
+}
+
+test "a whole segment removes upcoming programmes it does not contain, and nothing else" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path_len = try tmp.dir.realPath(std.testing.io, &path_buffer);
+    const database = try testGuideDatabase(path_buffer[0..path_len]);
+    defer database.deinit();
+
+    // Two days ahead, 06:00: segment 18 counted from today's midnight.
+    var events: [5]psi.EitEvent = undefined;
+    const offsets = [_][]const u8{ "+6 hours", "+7 hours", "+8 hours", "+9 hours", "-1 hours" };
+    const statement = try database.prepare("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', 'start of day', '+2 days', ?), CAST(strftime('%s', 'now', 'start of day', '+2 days', ?) AS INTEGER);");
+    defer _ = c.sqlite3_finalize(statement);
+    var starts: [5]i64 = undefined;
+    for (&events, &starts, offsets, 1..) |*event, *start, offset, id| {
+        event.* = try testEvent(database, @intCast(id), "+2 days", "+4 days");
+        try bindText(statement, 1, offset);
+        try bindText(statement, 2, offset);
+        if (c.sqlite3_step(statement) != c.SQLITE_ROW) return error.DatabaseError;
+        event.start_at.set(std.mem.span(c.sqlite3_column_text(statement, 0) orelse return error.DatabaseError));
+        start.* = c.sqlite3_column_int64(statement, 1);
+        event.title.setDvb("Programme");
+        try resetStatement(statement);
+    }
+    try std.testing.expectEqual(@as(u32, 5), try database.upsertBroadcastEitEvents(&events));
+    // On air now: no longer broadcast in its segment, but still worth showing.
+    var on_air = try testEvent(database, 9, "-1 hours", "+1 hours");
+    on_air.title.setDvb("On air");
+    _ = try database.upsertBroadcastEitEvents(&.{on_air});
+
+    const service = psi.EitSchedule.ServiceKey{ .original_network_id = 9018, .transport_stream_id = 4175, .service_id = 4287 };
+    // The segment from 06:00 now holds event 1, and event 3 an hour earlier.
+    const showings = [_]psi.EitSchedule.Showing{ .{ .event_id = 1, .start = starts[0] }, .{ .event_id = 3, .start = starts[1] } };
+    const on_air_segment = @divFloor(std.Io.Clock.real.now(std.testing.io).toSeconds() - 3600, 10_800) * 10_800;
+    const removed = try database.removeDroppedProgrammes(&.{
+        .{ .service = service, .start = starts[0], .showings = &showings },
+        .{ .service = service, .start = on_air_segment, .showings = &.{} },
+        // Same hours, different service.
+        .{ .service = .{ .original_network_id = 9018, .transport_stream_id = 4175, .service_id = 1 }, .start = starts[3], .showings = &.{} },
+    });
+    try std.testing.expectEqual(@as(u32, 2), removed); // events 2 and 3 at their old times
+    try std.testing.expectEqual(@as(u32, 4), try database.epgProgrammeCount());
+}
+
+test "a guide grab teaches a channel its CRID authority" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path_len = try tmp.dir.realPath(std.testing.io, &path_buffer);
+    const database = try testGuideDatabase(path_buffer[0..path_len]);
+    defer database.deinit();
+    var event = try testEvent(database, 1, "+1 hours", "+2 hours");
+    event.title.setDvb("Programme");
+    event.programme_crid.set("/1QPO2");
+    _ = try database.upsertBroadcastEitEvents(&.{event});
+    const count = "SELECT COUNT(*) FROM epg_programmes WHERE programme_crid = 'crid://fp.bbc.co.uk/1qpo2';";
+    for ([_]c_int{ 0, 1 }) |expected| {
+        const statement = try database.prepare(count);
+        defer _ = c.sqlite3_finalize(statement);
+        try std.testing.expectEqual(c.SQLITE_ROW, c.sqlite3_step(statement));
+        try std.testing.expectEqual(expected, c.sqlite3_column_int(statement, 0));
+        var authority: psi.Crid = .{};
+        authority.set("fp.bbc.co.uk");
+        try database.setDefaultAuthorities(&.{.{ .service = .{ .original_network_id = 9018, .transport_stream_id = 4175, .service_id = 4287 }, .authority = authority }});
+        _ = try database.upsertBroadcastEitEvents(&.{event});
+    }
 }
