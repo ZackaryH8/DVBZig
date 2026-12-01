@@ -15,6 +15,7 @@ const max_eit_events = @import("eit.zig").max_eit_events;
 const parseEventDescriptors = @import("eit.zig").parseEventDescriptors;
 const parseDefaultAuthority = @import("eit.zig").parseDefaultAuthority;
 const Crid = @import("eit.zig").Crid;
+const EitSchedule = @import("EitSchedule.zig");
 const Text = @import("text.zig").Text;
 const decodeBcd = @import("time.zig").decodeBcd;
 const mjdToUnixSeconds = @import("time.zig").mjdToUnixSeconds;
@@ -45,15 +46,18 @@ lcn_count: usize = 0,
 epg_events: [max_eit_events]EitEvent = undefined,
 epg_event_count: usize = 0,
 /// Default CRID authorities from the NIT, used for any service whose SDT
-/// entry carries none. The D-Book allows the descriptor in the SDT (per
-/// service), the NIT transport loop (per multiplex) or the NIT first loop
-/// (the whole network); the most specific one wins.
+/// entry carries none. The descriptor may be in the SDT (per service), the
+/// NIT transport loop (per multiplex) or the NIT first loop (the whole
+/// network). That the most specific one wins is assumed.
 transport_authorities: [16]TransportAuthority = undefined,
 transport_authority_count: usize = 0,
 network_authority: Crid = .{},
 pat_progress: TableProgress = .{},
 sdt_progress: TableProgress = .{},
 nit_progress: TableProgress = .{},
+/// When set, the schedule is tracked here and repeated sections are skipped.
+/// Only a guide grab needs it; a scan's short sample does not.
+schedule: ?*EitSchedule = null,
 
 /// PAT, SDT actual and NIT actual have each been received in full. NIT
 /// actual carries the UK logical channel numbers, so this is the point at
@@ -211,7 +215,11 @@ fn parseSection(self: *Parser, section: []const u8) void {
         // the same layout, and LCN matching below remains constrained by
         // transport stream and original network IDs.
         0x41 => self.parseNit(section),
-        0x42 => self.parseSdt(section),
+        0x42 => {
+            if (self.schedule) |schedule| schedule.recordAuthorities(section);
+            self.parseSdt(section);
+        },
+        0x46 => if (self.schedule) |schedule| schedule.recordAuthorities(section),
         0x4e...0x6f => self.parseEit(section),
         else => {},
     }
@@ -297,6 +305,8 @@ fn parseEit(self: *Parser, section: []const u8) void {
     if (section.len < 18 or section[1] & 0x80 == 0) return;
     const table_id = section[0];
     if (!isEitTable(table_id)) return;
+    if (section[5] & 0x01 == 0) return; // not yet applicable (EN 300 468 5.2.4)
+    if (self.schedule) |schedule| if (!schedule.record(section)) return;
     const service_id = readU16(section[3..5]);
     const version = (section[5] >> 1) & 0x1f;
     const transport_stream_id = readU16(section[8..10]);
@@ -306,17 +316,22 @@ fn parseEit(self: *Parser, section: []const u8) void {
     while (offset + 12 <= end) {
         const event_id = readU16(section[offset .. offset + 2]);
         const mjd = readU16(section[offset + 2 .. offset + 4]);
-        const start_h = decodeBcd(section[offset + 4]) orelse return;
-        const start_m = decodeBcd(section[offset + 5]) orelse return;
-        const start_s = decodeBcd(section[offset + 6]) orelse return;
-        const duration_h = decodeBcd(section[offset + 7]) orelse return;
-        const duration_m = decodeBcd(section[offset + 8]) orelse return;
-        const duration_s = decodeBcd(section[offset + 9]) orelse return;
+        const times = section[offset + 4 .. offset + 10];
         const running_status = section[offset + 10] >> 5;
         const descriptors_length = (@as(usize, section[offset + 10] & 0x0f) << 8) | section[offset + 11];
         offset += 12;
         if (offset + descriptors_length > end) return;
+        const descriptors = section[offset .. offset + descriptors_length];
+        offset += descriptors_length;
 
+        // A start time of all ones is legal and means "undefined" (EN 300 468
+        // 5.2.4). Such an event cannot be listed, but the next one can.
+        const start_h = decodeBcd(times[0]) orelse continue;
+        const start_m = decodeBcd(times[1]) orelse continue;
+        const start_s = decodeBcd(times[2]) orelse continue;
+        const duration_h = decodeBcd(times[3]) orelse continue;
+        const duration_m = decodeBcd(times[4]) orelse continue;
+        const duration_s = decodeBcd(times[5]) orelse continue;
         const start_seconds = mjdToUnixSeconds(mjd, start_h, start_m, start_s);
         const duration_seconds = @as(i64, duration_h) * 3600 + @as(i64, duration_m) * 60 + duration_s;
         var event = EitEvent{
@@ -330,9 +345,8 @@ fn parseEit(self: *Parser, section: []const u8) void {
         };
         setTimestamp(&event.start_at, start_seconds);
         setTimestamp(&event.end_at, start_seconds + duration_seconds);
-        parseEventDescriptors(&event, section[offset .. offset + descriptors_length]);
+        parseEventDescriptors(&event, descriptors);
         self.addEitEvent(event);
-        offset += descriptors_length;
     }
 }
 
@@ -375,7 +389,7 @@ fn parseTransportDescriptors(self: *Parser, transport_stream_id: u16, original_n
                 const service_id = readU16(descriptors[entry .. entry + 2]);
                 const raw = readU16(descriptors[entry + 2 .. entry + 4]);
                 const lcn = raw & 0x03ff;
-                // LCN 0 is reserved by the D-Book and never a real channel.
+                // LCN 0 is assumed reserved; it is never a real channel.
                 if (lcn == 0) continue;
                 self.addLcn(transport_stream_id, original_network_id, service_id, lcn, raw & 0x8000 != 0);
             }
@@ -560,8 +574,8 @@ test "EIT present/following section produces programme events" {
         0x40, 0x22, 0x4d, 0x12, 'e',  'n',  'g',  0x04,
         'N',  'e',  'w',  's',  0x09, 'H',  'e',  'a',
         'd',  'l',  'i',  'n',  'e',  's',  0x54, 0x02,
-        0x20, 0x00, 0x59, 0x08, 'e',  'n',  'g',  0x10,
-        0x00, 0x01, 0x00, 0x01,
+        0x20, 0x00, 0x50, 0x08, 0xf3, 0x10, 0x01, 'e',
+        'n',  'g',  'S',  'u',
     };
     @memcpy(section[0..eit_payload.len], &eit_payload);
     const total = appendCrc(&section, eit_payload.len);
@@ -602,6 +616,37 @@ test "EIT present/following section produces programme events" {
     try std.testing.expectEqualStrings("Headlines", event.description.slice());
     try std.testing.expectEqual(@as(u8, 2), event.categories[0]);
     try std.testing.expect(event.has_subtitles);
+}
+
+fn feedTestEit(parser: *Parser, current_next: u8, first_start: [5]u8) void {
+    var section: [128]u8 = undefined;
+    var packet: [packet_size]u8 = undefined;
+    const header = [_]u8{ 0x4e, 0xb0, 0x39, 0x20, 0x01, 0xc0 | current_next, 0x00, 0x01, 0x10, 0x01, 0x23, 0x33, 0x01, 0x4e };
+    const rest = [_]u8{ 0x00, 0x30, 0x00, 0x40, 0x0a, 0x4d, 0x08, 'e', 'n', 'g', 0x03, 'A', 'B', 'C', 0x00 };
+    const payload = header ++ [_]u8{ 0x00, 0x31 } ++ first_start ++ rest ++ [_]u8{ 0x00, 0x32, 0xc0, 0x79, 0x12, 0x45, 0x00 } ++ rest;
+    @memcpy(section[0..payload.len], &payload);
+    section[2] = payload.len + 4 - 3;
+    packetFor(&packet, 0x12, 0, section[0..appendCrc(&section, payload.len)]);
+    parser.feed(&packet);
+}
+
+test "EN 300 468 5.2.4: an event with an undefined start does not cost the next one" {
+    var parser = Parser{};
+    feedTestEit(&parser, 1, @splat(0xff));
+    try std.testing.expectEqual(@as(usize, 1), parser.epg_event_count);
+    try std.testing.expectEqual(@as(u16, 0x32), parser.epg_events[0].event_id);
+    // The clause's own example: 93/10/13 12:45:00 is coded as 0xC079124500.
+    try std.testing.expectEqualStrings("1993-10-13T12:45:00Z", parser.epg_events[0].start_at.slice());
+}
+
+test "EN 300 468 5.2.4: an EIT that is not yet applicable is not stored" {
+    var parser = Parser{};
+    feedTestEit(&parser, 0, .{ 0xc0, 0x79, 0x12, 0x15, 0x00 });
+    try std.testing.expectEqual(@as(usize, 0), parser.epg_event_count);
+    // Nor does it displace the current one, sent next.
+    parser.eit.last_continuity_counter = null;
+    feedTestEit(&parser, 1, .{ 0xc0, 0x79, 0x12, 0x15, 0x00 });
+    try std.testing.expectEqual(@as(usize, 2), parser.epg_event_count);
 }
 
 test "UK Freeview Huffman EIT text is decoded before it is stored" {

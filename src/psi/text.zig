@@ -1,6 +1,7 @@
 //! DVB text fields (EN 300 468 annex A) decoded to bounded UTF-8.
 
 const std = @import("std");
+const iso8859_tables = @import("iso8859_tables.zig");
 const uk_huffman = @import("uk_huffman.zig");
 
 /// DVB text commonly uses ISO-6937/ASCII, with 0x15 selecting UTF-8. UK
@@ -18,6 +19,8 @@ pub const Text = struct {
         var decoded: [128]u8 = undefined;
         const text = decodeDvbText(value, &decoded);
         self.len = @intCast(copyUtf8(text, &self.bytes).len);
+        // A name is one line wherever it is published (an M3U entry, say).
+        std.mem.replaceScalar(u8, self.bytes[0..self.len], '\n', ' ');
     }
 };
 
@@ -40,9 +43,101 @@ pub fn decodeDvbText(value: []const u8, buffer: []u8) []const u8 {
         // stream as their UTF-8 bytes, so anything that decodes as UTF-8 is
         // already finished text. Putting it through the table below would read
         // the lead byte of "Pokémon" as a circumflex and mangle the word.
-        if (std.unicode.utf8ValidateSlice(source)) return copyUtf8(source, buffer);
+        if (std.unicode.utf8ValidateSlice(source)) return decodeUtf8Text(source, buffer);
     }
+    if (source.len > 0 and source[0] < 0x20) return decodeSelectedText(source, buffer);
     return decodeIso6937Text(source, buffer) catch copyUtf8(source, buffer);
+}
+
+/// Text that begins with a character table selector (EN 300 468 A.2).
+fn decodeSelectedText(source: []const u8, buffer: []u8) []const u8 {
+    switch (source[0]) {
+        // Table A.3: 0x01-0x0b are ISO/IEC 8859-5 to 8859-15.
+        0x01...0x07, 0x09...0x0b => |selector| return decodeIso8859Text(selector + 4, source[1..], buffer),
+        // Table A.4: the next two bytes name the ISO/IEC 8859 part.
+        0x10 => {
+            if (source.len < 3) return buffer[0..0];
+            if (source[1] == 0) if (iso8859_tables.table(source[2]) != null) return decodeIso8859Text(source[2], source[3..], buffer);
+            return salvageAscii(source[3..], buffer);
+        },
+        0x11 => return decodeUcs2Text(source[1..], buffer),
+        // Declaring UTF-8 is not the same as sending it; this checks.
+        0x15 => return decodeUtf8Text(source[1..], buffer),
+        // Korean, Chinese and reserved tables. Losing the name of a service
+        // would lose the service, so keep whatever is plain ASCII.
+        else => return salvageAscii(source[1..], buffer),
+    }
+}
+
+/// EN 300 468 A.1: of the control codes, only the line break has a meaning
+/// in stored text. Emphasis marks and the rest are dropped.
+fn controlCode(code: u8) ?u21 {
+    return if (code == 0x8a) '\n' else null;
+}
+
+fn decodeIso8859Text(part: u8, source: []const u8, buffer: []u8) []const u8 {
+    const table = iso8859_tables.table(part) orelse return salvageAscii(source, buffer);
+    var length: usize = 0;
+    for (source) |byte| {
+        const codepoint: ?u21 = switch (byte) {
+            0x80...0x9f => controlCode(byte),
+            0xa0...0xff => if (table[byte - 0xa0] == 0) null else table[byte - 0xa0],
+            else => byte,
+        };
+        appendCodepoint(buffer, &length, codepoint orelse continue) catch break;
+    }
+    return buffer[0..length];
+}
+
+/// ISO/IEC 10646 BMP: two bytes a character, most significant first.
+fn decodeUcs2Text(source: []const u8, buffer: []u8) []const u8 {
+    var length: usize = 0;
+    var index: usize = 0;
+    while (index + 2 <= source.len) : (index += 2) {
+        const codepoint = textCodepoint(std.mem.readInt(u16, source[index..][0..2], .big)) orelse continue;
+        // Surrogates are not characters of the BMP.
+        if (codepoint >= 0xd800 and codepoint <= 0xdfff) continue;
+        appendCodepoint(buffer, &length, codepoint) catch break;
+    }
+    return buffer[0..length];
+}
+
+/// Tables A.1 and A.2: in Unicode text the control codes are U+0080-U+009F,
+/// or U+E080-U+E09F from a two-byte table.
+fn textCodepoint(codepoint: u21) ?u21 {
+    return switch (codepoint) {
+        0x80...0x9f => controlCode(@intCast(codepoint)),
+        0xe080...0xe09f => controlCode(@intCast(codepoint - 0xe000)),
+        else => codepoint,
+    };
+}
+
+fn decodeUtf8Text(source: []const u8, buffer: []u8) []const u8 {
+    var length: usize = 0;
+    var index: usize = 0;
+    while (index < source.len) {
+        // Anything malformed costs one byte, so good text after it survives.
+        const size = std.unicode.utf8ByteSequenceLength(source[index]) catch 0;
+        const decoded: ?u21 = if (size == 0 or index + size > source.len) null else std.unicode.utf8Decode(source[index..][0..size]) catch null;
+        const codepoint = decoded orelse {
+            index += 1;
+            continue;
+        };
+        index += size;
+        appendCodepoint(buffer, &length, textCodepoint(codepoint) orelse continue) catch break;
+    }
+    return buffer[0..length];
+}
+
+fn salvageAscii(source: []const u8, buffer: []u8) []const u8 {
+    var length: usize = 0;
+    for (source) |byte| {
+        if (byte < 0x20 or byte > 0x7e) continue;
+        if (length == buffer.len) break;
+        buffer[length] = byte;
+        length += 1;
+    }
+    return buffer[0..length];
 }
 
 /// Copy text into a bounded output, keeping only well-formed UTF-8 and stopping
@@ -94,17 +189,7 @@ const TextDecodeError = error{OutputTooSmall};
 /// are non-spacing bytes transmitted before the letter they modify, so they
 /// must be rearranged while producing Unicode. Emitting the Unicode combining
 /// forms is lossless and avoids a large, incomplete pre-composed lookup table.
-fn decodeIso6937Text(source: []const u8, destination: []u8) TextDecodeError![]const u8 {
-    var input = source;
-    if (input.len > 0 and input[0] == 0x15) { // UTF-8 selector
-        // Declaring UTF-8 is not the same as sending it, so this is checked
-        // rather than trusted.
-        return copyUtf8(input[1..], destination);
-    }
-    // Other DVB character-table selectors need their own tables. Do not
-    // incorrectly treat their selector byte as ISO-6937 text.
-    if (input.len > 0 and input[0] < 0x20) return error.OutputTooSmall;
-
+fn decodeIso6937Text(input: []const u8, destination: []u8) TextDecodeError![]const u8 {
     var output_length: usize = 0;
     var index: usize = 0;
     while (index < input.len) {
@@ -145,6 +230,7 @@ fn iso6937CombiningMark(byte: u8) ?u21 {
 fn appendIso6937Byte(destination: []u8, output_length: *usize, byte: u8) TextDecodeError!void {
     if (byte < 0x80) return appendCodepoint(destination, output_length, byte);
     const codepoint: ?u21 = switch (byte) {
+        0x80...0x9f => controlCode(byte),
         0xa0...0xa3 => byte,
         0xa4 => 0x20ac, // DVB's ISO-6937 table assigns the euro sign here.
         0xa5 => 0x00a5,
@@ -213,4 +299,43 @@ fn appendIso6937Byte(destination: []u8, output_length: *usize, byte: u8) TextDec
 fn appendCodepoint(destination: []u8, output_length: *usize, codepoint: u21) TextDecodeError!void {
     const encoded = std.unicode.utf8Encode(codepoint, destination[output_length.*..]) catch return error.OutputTooSmall;
     output_length.* += encoded;
+}
+
+// ---- tests ----
+
+fn expectDecoded(expected: []const u8, source: []const u8) !void {
+    var buffer: [64]u8 = undefined;
+    try std.testing.expectEqualStrings(expected, decodeDvbText(source, &buffer));
+}
+
+test "EN 300 468 A.2: character table selectors" {
+    try expectDecoded("Привет", "\x01\xbf\xe0\xd8\xd2\xd5\xe2"); // 8859-5
+    try expectDecoded("Γειά", "\x03\xc3\xe5\xe9\xdc"); // 8859-7
+    try expectDecoded("Café ş", "\x05Caf\xe9 \xfe"); // 8859-9
+    try expectDecoded("Tŷ", "\x0aT\xfe"); // 8859-14, Welsh
+    try expectDecoded("€", "\x0b\xa4"); // 8859-15
+    try expectDecoded("Café", "\x10\x00\x01Caf\xe9"); // table A.4
+    try expectDecoded("ł", "\x10\x00\x02\xb3");
+    try expectDecoded("Café €", "\x11\x00C\x00a\x00f\x00\xe9\x00 \x20\xac"); // UCS-2
+    try expectDecoded("Café", "\x15Caf\xc3\xa9");
+    // Undefined in 8859-7, reserved or unsupported: never noise.
+    try expectDecoded("AB", "\x03A\xffB");
+    try expectDecoded("ABC", "\x08ABC");
+    try expectDecoded("KBS", "\x12KBS\xb0\xa1");
+    try expectDecoded("ABC", "\x10\x00\x0cABC");
+    try expectDecoded("", "\x10\x00");
+    try expectDecoded("", "\x11\x00");
+    try expectDecoded("A", "\x11\xd8\x00\x00A");
+}
+
+test "EN 300 468 A.1: a line break is kept, other control codes are not" {
+    try expectDecoded("A\nB", "A\x8aB");
+    try expectDecoded("AB", "\x86A\x87B");
+    try expectDecoded("A\nB", "\x05A\x8aB");
+    try expectDecoded("A\nB", "\x15A\xc2\x8aB");
+    try expectDecoded("A\nB", "\x15A\xee\x82\x8aB");
+    try expectDecoded("A\nB", "\x11\x00A\xe0\x8a\x00B");
+    var name = Text{};
+    name.setDvb("A\x8aB");
+    try std.testing.expectEqualStrings("A B", name.slice());
 }
