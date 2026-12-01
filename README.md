@@ -39,20 +39,52 @@ Recording and transcoding aren't included; Plex DVR handles recording.
 You need a Linux machine with Docker and a USB DVB-T2 tuner that shows up in
 `/dev/dvb`.
 
+Save this as `docker-compose.yml` in an empty folder:
+
+```yaml
+services:
+  dvbzig:
+    image: ghcr.io/zackaryh8/dvbzig:latest
+    container_name: dvbzig
+    network_mode: host            # required: Plex finds tuners by UDP broadcast
+    user: "1000:1000"             # your user and group: id -u ; id -g
+    group_add:
+      - "44"                      # tuner group: stat -c %g /dev/dvb/adapter0/frontend0
+    device_cgroup_rules:
+      - 'c 212:* rwm'             # allows DVB tuners, including ones plugged in later
+    volumes:
+      - /dev/dvb:/dev/dvb:ro
+      - ./data:/var/lib/dvbzig    # must be owned by the user above
+    environment:
+      DVBZIG_HTTP_PORT: "6565"    # web console, Plex and stream port
+      TZ: Europe/London           # time zone for the daily guide refresh
+    stop_grace_period: 20s
+    restart: unless-stopped
+```
+
+Check `user` and `group_add` against your machine using the commands in the
+comments, then create the data folder and start it:
+
+```sh
+mkdir data                        # do this first, or Docker creates it as root
+docker compose up -d
+```
+
+Open `http://<server-address>:6565`, sign in as `admin` / `admin`, choose a
+new password, and follow the three setup steps. Images are published for
+amd64 and arm64 (including Raspberry Pi 4/5). To update later:
+`docker compose pull && docker compose up -d`.
+
+### Or use the setup script
+
+It checks your tuners, asks a few questions, writes the settings to `.env`
+and offers to start DVBZig:
+
 ```sh
 git clone https://github.com/ZackaryH8/DVBZig.git dvbzig
 cd dvbzig
-./scripts/setup.sh          # checks your tuners, asks a few questions, writes .env
+./scripts/setup.sh
 ```
-
-The script can download and start DVBZig for you (images are published for
-amd64 and arm64, including Raspberry Pi 4/5). Otherwise run
-`docker compose up -d`. Then open `http://<server-address>:6565`,
-sign in as `admin` / `admin`, choose a new password, and follow the three
-setup steps.
-
-Prefer a single compose file to paste into Portainer, Dockge or similar? Use
-[`examples/docker-compose.yml`](examples/docker-compose.yml).
 
 **The full guide, including installing without Docker, connecting Plex and
 troubleshooting, is in [docs/INSTALL.md](docs/INSTALL.md).**
@@ -76,7 +108,12 @@ channel there offers to switch to the secure address.
 
 ## Configuration
 
-Docker settings go in `.env` (copy [`.env.example`](.env.example)). The most
+With the compose file above, add settings under `environment:`;
+[`examples/docker-compose.yml`](examples/docker-compose.yml) lists the common
+ones.
+
+If you cloned the repository, settings go in `.env` instead (copy
+[`.env.example`](.env.example), or let the setup script write it). The most
 common ones:
 
 ```sh
