@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or setup help
+    url: https://github.com/ZackaryH8/DVBZig/discussions/categories/q-a
+    about: Ask here if you're not sure it's a bug.
+  - name: Security problem
+    url: https://github.com/ZackaryH8/DVBZig/security/advisories/new
+    about: Report vulnerabilities privately, not in a public issue.
+  - name: Troubleshooting guide
+    url: https://github.com/ZackaryH8/DVBZig/blob/main/docs/INSTALL.md#troubleshooting
+    about: Common problems and fixes.

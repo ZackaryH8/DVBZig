@@ -1,0 +1,84 @@
+name: Bug report
+description: Something in DVBZig is broken
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check the [troubleshooting guide](https://github.com/ZackaryH8/DVBZig/blob/main/docs/INSTALL.md#troubleshooting) and existing issues first.
+
+        **Found a security problem?** Don't report it here. [Report it privately](https://github.com/ZackaryH8/DVBZig/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What went wrong?
+      description: What happened, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        Happens every time / sometimes / once
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Installing or starting
+        - Tuners or scanning
+        - Channels or guide
+        - Plex
+        - Another player (Jellyfin, Emby, Kodi, VLC...)
+        - Browser TV app (/tv/)
+        - Web console
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: DVBZig version
+      description: Settings → About. If it won't start, give the image tag or commit.
+      placeholder: 0.3.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How is it installed?
+      options:
+        - Docker (amd64)
+        - Docker (arm64, such as Raspberry Pi)
+        - Without Docker (systemd or from source)
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Tuner and transmitter
+      description: Needed for scanning, signal, guide and playback bugs.
+      placeholder: Tuner model, transmitter name
+  - type: input
+    id: client
+    attributes:
+      label: Player or browser
+      description: Name and version, if the bug involves one.
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic report
+      description: Settings → About → Copy diagnostic report. It leaves out client addresses, but does include tuner details and multiplex names.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log
+      description: |
+        Settings → Logs → Download, or `docker compose logs --tail 300 dvbzig`. Include the lines around the problem.
+        Remove usernames, IP addresses and anything else private: issues are public.
+      render: text

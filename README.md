@@ -117,6 +117,7 @@ in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 - [Install guide](docs/INSTALL.md): Docker, systemd, Plex, updating, backups, troubleshooting
 - [Configuration reference](docs/CONFIGURATION.md)
 - [TV interface and desktop host](docs/TV_APP.md)
+- [Reporting bugs and contributing](CONTRIBUTING.md), and [reporting security problems](SECURITY.md)
 - [Development](docs/DEVELOPMENT.md): building from source, checks, architecture notes
 
 ## Licence
