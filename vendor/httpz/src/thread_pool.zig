@@ -253,6 +253,8 @@ fn Worker(comptime F: anytype) type {
         // concerned, it has a chunk of memory (buffer) which it'll pass
         // to the callback function to do with as it wants.
         fn run(self: *Self) void {
+            // DVBZig: name the thread for top -H and /proc/<pid>/task/*/comm.
+            _ = std.os.linux.prctl(@intFromEnum(std.os.linux.PR.SET_NAME), @intFromPtr("http-pool"), 0, 0, 0);
             const buffer = self.buffer;
             while (true) {
                 const args = self.getNext(true) orelse return;

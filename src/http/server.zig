@@ -1,4 +1,5 @@
 const std = @import("std");
+const thread_name = @import("../thread_name.zig");
 
 const log = std.log.scoped(.http);
 const httpz = @import("httpz");
@@ -71,6 +72,7 @@ fn signalName(number: c_int) []const u8 {
 }
 
 fn signalWorker(io: std.Io, initial: std.posix.sigset_t) void {
+    thread_name.set("signals", .{});
     var set = initial;
     var received: c_int = 0;
     while (true) {

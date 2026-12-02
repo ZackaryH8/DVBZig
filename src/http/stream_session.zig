@@ -1,4 +1,5 @@
 const std = @import("std");
+const thread_name = @import("../thread_name.zig");
 
 const log = std.log.scoped(.stream);
 const dvb = @import("../dvb.zig");
@@ -377,6 +378,7 @@ const read_packets = 348;
 const packet_bytes = 188;
 
 fn streamWorker(worker_value: StreamWorker) void {
+    thread_name.set("stream a{d}/f{d}", .{ worker_value.adapter_index, worker_value.frontend_index });
     var worker = worker_value;
     // Defer order is deliberate. Finish all App-owned bookkeeping, then
     // unregister the socket, and only then close it using the copied I/O

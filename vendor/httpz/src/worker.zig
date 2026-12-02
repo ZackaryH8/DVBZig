@@ -534,6 +534,8 @@ pub fn NonBlocking(comptime S: type, comptime WSH: type) type {
         }
 
         pub fn run(self: *Self, listener: posix.fd_t, ready_sem: *Io.Semaphore) void {
+            // DVBZig: name the thread for top -H and /proc/<pid>/task/*/comm.
+            _ = std.os.linux.prctl(@intFromEnum(std.os.linux.PR.SET_NAME), @intFromPtr("http-loop"), 0, 0, 0);
             const io = self.io;
             var thread_pool = &self.thread_pool;
 

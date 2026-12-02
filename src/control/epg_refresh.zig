@@ -1,4 +1,5 @@
 const std = @import("std");
+const thread_name = @import("../thread_name.zig");
 
 const log = std.log.scoped(.epg);
 const logging = @import("../log.zig");
@@ -126,6 +127,7 @@ pub const Manager = struct {
     }
 
     fn workerMain(self: *Manager) void {
+        thread_name.set("epg-refresh", .{});
         const started_ms = std.Io.Clock.awake.now(self.io).toMilliseconds();
         self.mutex.lockUncancelable(self.io);
         const lease = self.lease;
@@ -210,6 +212,7 @@ pub const Manager = struct {
     const Outcome = enum { done, cancelled, yielded, failed };
 
     fn helperMain(self: *Manager, lease: mux_control.Manager.JobLease) void {
+        thread_name.set("epg-helper", .{});
         var active: ?mux_control.Manager.JobLease = lease;
         _ = self.collect(&active, .helper);
         if (active) |held| self.muxes.release(held);
@@ -513,6 +516,7 @@ pub const Scheduler = struct {
     }
 
     fn workerMain(self: *Scheduler) void {
+        thread_name.set("epg-schedule", .{});
         const db = database.Database.init(self.allocator, self.io, self.data_dir) catch |err| {
             log.err("EPG scheduler could not open the database, unattended collection is disabled: {s}", .{@errorName(err)});
             return;

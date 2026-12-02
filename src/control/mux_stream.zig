@@ -1,4 +1,5 @@
 const std = @import("std");
+const thread_name = @import("../thread_name.zig");
 
 const log = std.log.scoped(.mux);
 const logging = @import("../log.zig");
@@ -546,6 +547,14 @@ pub const Manager = struct {
     }
 
     fn sourceWorker(self: *Manager, hub_index: u8) void {
+        {
+            self.mutex.lockUncancelable(self.io);
+            const hub = &self.hubs[hub_index];
+            const adapter = hub.adapter_index;
+            const frontend = hub.frontend_index;
+            self.mutex.unlock(self.io);
+            thread_name.set("mux a{d}/f{d}", .{ adapter, frontend });
+        }
         var stop_reason: []const u8 = "its reader could not allocate a packet buffer";
         var failed = true;
         defer {

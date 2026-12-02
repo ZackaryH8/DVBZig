@@ -14,6 +14,7 @@
 //! the port still cannot be had, SSDP is skipped with a warning.
 
 const std = @import("std");
+const thread_name = @import("../thread_name.zig");
 const linux = std.os.linux;
 const config = @import("../config.zig");
 const trusted_network = @import("../http/trusted_network.zig");
@@ -60,6 +61,7 @@ pub const Advertiser = struct {
     }
 
     fn workerMain(self: *Advertiser) void {
+        thread_name.set("ssdp", .{});
         const fd = openSocket() catch |err| {
             log.warn("SSDP is unavailable on UDP {d}: {s}", .{ port, @errorName(err) });
             return;

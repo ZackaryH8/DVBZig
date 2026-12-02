@@ -1,4 +1,5 @@
 const std = @import("std");
+const thread_name = @import("../thread_name.zig");
 
 const log = std.log.scoped(.devices);
 const database = @import("../db.zig");
@@ -75,6 +76,7 @@ pub const Monitor = struct {
     }
 
     fn workerMain(self: *Monitor) void {
+        thread_name.set("dev-monitor", .{});
         var sample_db: ?database.Database = null;
         defer if (sample_db) |db| db.deinit();
         var ports_failed = false;

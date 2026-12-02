@@ -1,4 +1,5 @@
 const std = @import("std");
+const thread_name = @import("../thread_name.zig");
 
 const log = std.log.scoped(.discovery);
 const hdhomerun = @import("../hdhomerun.zig");
@@ -118,6 +119,7 @@ pub const Responder = struct {
     }
 
     fn workerMain(self: *Responder) void {
+        thread_name.set("hdhr-discovery", .{});
         const address: std.Io.net.IpAddress = .{ .ip4 = .{ .bytes = .{ 0, 0, 0, 0 }, .port = hdhomerun.discovery_port } };
         const socket = std.Io.net.IpAddress.bind(&address, self.io, .{
             .mode = .dgram,

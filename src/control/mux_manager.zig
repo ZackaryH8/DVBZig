@@ -1,4 +1,5 @@
 const std = @import("std");
+const thread_name = @import("../thread_name.zig");
 
 const log = std.log.scoped(.mux);
 const logging = @import("../log.zig");
@@ -678,6 +679,7 @@ pub const Manager = struct {
     }
 
     fn maintenanceWorker(self: *Manager, hubs: *mux_stream.Manager) void {
+        thread_name.set("mux-maint", .{});
         while (self.maintenanceRunning()) {
             self.reconcile(hubs);
             std.Io.sleep(self.io, std.Io.Duration.fromMilliseconds(250), .awake) catch return;

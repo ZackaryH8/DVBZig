@@ -20,6 +20,7 @@
 //! the viewer's own address.
 
 const std = @import("std");
+const thread_name = @import("thread_name.zig");
 const linux = std.os.linux;
 const config = @import("config.zig");
 const discovery = @import("hdhomerun/discovery.zig");
@@ -228,6 +229,7 @@ fn listen(address: std.Io.net.IpAddress) !i32 {
 // ---- serving -------------------------------------------------------------------
 
 fn acceptLoop(front: *Front) void {
+    thread_name.set("tls-accept", .{});
     var last_check = monotonicSeconds();
     while (true) {
         var fds = [_]linux.pollfd{.{ .fd = front.listener, .events = linux.POLL.IN, .revents = 0 }};
@@ -274,6 +276,7 @@ fn setTimeout(fd: i32, seconds: i64) void {
 
 /// One HTTPS connection: TLS handshake, then relay to the HTTP server.
 fn session(front: *Front, fd: i32, client: linux.sockaddr.storage) void {
+    thread_name.set("tls-conn", .{});
     defer _ = linux.close(fd);
     const ctx = front.ctx.load(.acquire) orelse return;
     const ssl = api.SSL_new(ctx) orelse return;

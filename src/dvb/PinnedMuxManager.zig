@@ -4,6 +4,7 @@
 //! next caller without a local owner noticing.
 
 const std = @import("std");
+const thread_name = @import("../thread_name.zig");
 const log = std.log.scoped(.dvb);
 const pin_log = std.log.scoped(.mux);
 const logging = @import("../log.zig");
@@ -145,6 +146,7 @@ pub fn isHoldingTarget(self: *PinnedMuxManager, adapter_index: u8, frontend_inde
 }
 
 fn pinWorker(self: *PinnedMuxManager, adapter_index: u8, frontend_index: u8) void {
+    thread_name.set("pin a{d}/f{d}", .{ adapter_index, frontend_index });
     defer {
         self.mutex.lockUncancelable(self.io);
         const slot = &self.slots[adapter_index][frontend_index];

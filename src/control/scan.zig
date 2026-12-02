@@ -1,4 +1,5 @@
 const std = @import("std");
+const thread_name = @import("../thread_name.zig");
 
 const log = std.log.scoped(.scan);
 const logging = @import("../log.zig");
@@ -135,6 +136,7 @@ pub const Manager = struct {
     }
 
     fn workerMain(self: *Manager) void {
+        thread_name.set("scan", .{});
         const started_ms = std.Io.Clock.awake.now(self.io).toMilliseconds();
         self.mutex.lockUncancelable(self.io);
         const lease = self.lease;

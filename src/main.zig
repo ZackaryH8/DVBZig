@@ -89,6 +89,7 @@ test {
     _ = @import("lineup.zig");
     _ = @import("logos.zig");
     _ = @import("log.zig");
+    _ = @import("thread_name.zig");
     _ = @import("metrics.zig");
     _ = @import("playlists.zig");
     _ = @import("psi.zig");
