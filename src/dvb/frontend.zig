@@ -75,13 +75,19 @@ pub const UsbDevice = struct {
 /// driver does not implement one of the newer DVBv5 properties.
 ///
 /// A disabled tuner is identified from sysfs and not opened.
+///
+/// The device monitor calls this every 500 ms, so what cannot change while a
+/// device node exists (sysfs identity, driver capabilities) is cached per
+/// node, and signal statistics are re-read at most every
+/// `signal_refresh_ms`; in between, a frontend is not opened at all.
 pub fn discover(allocator: std.mem.Allocator, io: std.Io) ![]Adapter {
-    const located = try locate(allocator, io);
+    const located = try locate(allocator, io, true);
     defer allocator.free(located);
+    const now_ms = std.Io.Clock.awake.now(io).toMilliseconds();
     var result: std.ArrayList(Adapter) = .empty;
     errdefer result.deinit(allocator);
     for (located) |item| {
-        const frontend = inspect(io, item) orelse continue;
+        const frontend = inspect(io, item, now_ms) orelse continue;
         if (result.items.len == 0 or result.items[result.items.len - 1].index != item.adapter_index) {
             try result.append(allocator, .{ .index = item.adapter_index });
         }
@@ -98,9 +104,9 @@ pub fn discover(allocator: std.mem.Allocator, io: std.Io) ![]Adapter {
 /// Inspect one frontend the caller has already been given, leaving every other
 /// device alone.
 pub fn discoverFrontend(allocator: std.mem.Allocator, io: std.Io, adapter_index: u8, frontend_index: u8) !?Frontend {
-    const located = try locate(allocator, io);
+    const located = try locate(allocator, io, false);
     defer allocator.free(located);
-    for (located) |item| if (item.adapter_index == adapter_index and item.frontend_index == frontend_index) return inspect(io, item);
+    for (located) |item| if (item.adapter_index == adapter_index and item.frontend_index == frontend_index) return inspect(io, item, null);
     return null;
 }
 
@@ -112,19 +118,100 @@ const Located = struct {
     usb: UsbDevice = .{},
     pci_slot: Text = .{},
     key: Text = .{},
+    node: NodeId = .{},
 };
 
-fn locate(allocator: std.mem.Allocator, io: std.Io) ![]Located {
+/// Which device node this is. Unplugging removes the node and plugging in
+/// creates a new one, so a matching identity means the same device.
+const NodeId = struct {
+    inode: u64 = 0,
+    rdev_major: u32 = 0,
+    rdev_minor: u32 = 0,
+    ctime_sec: i64 = 0,
+    ctime_nsec: u32 = 0,
+
+    fn eql(a: NodeId, b: NodeId) bool {
+        return a.inode == b.inode and a.rdev_major == b.rdev_major and a.rdev_minor == b.rdev_minor and a.ctime_sec == b.ctime_sec and a.ctime_nsec == b.ctime_nsec;
+    }
+};
+
+fn nodeId(adapter_index: u8, frontend_index: u8) ?NodeId {
+    var path_buffer: [80]u8 = undefined;
+    const path = std.fmt.bufPrintZ(&path_buffer, "/dev/dvb/adapter{d}/frontend{d}", .{ adapter_index, frontend_index }) catch return null;
+    var stx: std.os.linux.Statx = undefined;
+    const mask: std.os.linux.STATX = .{ .INO = true, .CTIME = true };
+    if (std.os.linux.errno(std.os.linux.statx(std.os.linux.AT.FDCWD, path, 0, mask, &stx)) != .SUCCESS) return null;
+    return .{ .inode = stx.ino, .rdev_major = stx.rdev_major, .rdev_minor = stx.rdev_minor, .ctime_sec = stx.ctime.sec, .ctime_nsec = stx.ctime.nsec };
+}
+
+fn adapterExists(adapter_index: u8) bool {
+    var path_buffer: [40]u8 = undefined;
+    const path = std.fmt.bufPrintZ(&path_buffer, "/dev/dvb/adapter{d}", .{adapter_index}) catch return false;
+    return std.os.linux.errno(std.os.linux.faccessat(std.os.linux.AT.FDCWD, path, std.os.linux.F_OK, 0)) == .SUCCESS;
+}
+
+/// Signal statistics are for display (the tuner pages, /metrics, the
+/// minute-by-minute history), and reading them is I2C traffic on a USB stick.
+pub const signal_refresh_ms = 2000;
+
+/// What the last probe of one frontend node found. More frontends than
+/// slots only costs re-reading.
+const Probe = struct {
+    used: bool = false,
+    adapter_index: u8 = 0,
+    frontend_index: u8 = 0,
+    node: NodeId = .{},
+    usb: UsbDevice = .{},
+    pci_slot: Text = .{},
+    /// Capabilities and the latest signal, once the node has been opened.
+    opened: ?Frontend = null,
+    signal_at_ms: i64 = 0,
+
+    fn matches(self: *const Probe, adapter_index: u8, frontend_index: u8, node: NodeId) bool {
+        return self.used and self.adapter_index == adapter_index and self.frontend_index == frontend_index and self.node.eql(node);
+    }
+};
+
+const probes = struct {
+    var mutex: std.Io.Mutex = .init;
+    var slots: [16]Probe = @splat(.{});
+    var next_victim: usize = 0;
+
+    /// The slot holding this frontend, else a free one, else the next in
+    /// turn to be reused.
+    fn slot(adapter_index: u8, frontend_index: u8) *Probe {
+        var free: ?*Probe = null;
+        for (&slots) |*entry| {
+            if (!entry.used) {
+                if (free == null) free = entry;
+            } else if (entry.adapter_index == adapter_index and entry.frontend_index == frontend_index) return entry;
+        }
+        if (free) |entry| return entry;
+        next_victim = (next_victim + 1) % slots.len;
+        return &slots[next_victim];
+    }
+};
+
+fn locate(allocator: std.mem.Allocator, io: std.Io, cached: bool) ![]Located {
     var result: std.ArrayList(Located) = .empty;
     errdefer result.deinit(allocator);
-    for (0..max_adapters) |adapter| for (0..max_frontends) |frontend| {
+    for (0..max_adapters) |adapter| {
         const adapter_index: u8 = @intCast(adapter);
-        const frontend_index: u8 = @intCast(frontend);
-        if (!nodeExists(io, adapter_index, frontend_index, "frontend")) continue;
-        var item = Located{ .adapter_index = adapter_index, .frontend_index = frontend_index, .usb = usbDevice(io, adapter_index, frontend_index) };
-        if (item.usb.vendor_id.len == 0) item.pci_slot = pciSlot(io, adapter_index, frontend_index);
-        try result.append(allocator, item);
-    };
+        if (!adapterExists(adapter_index)) continue;
+        for (0..max_frontends) |frontend| {
+            const frontend_index: u8 = @intCast(frontend);
+            const node = nodeId(adapter_index, frontend_index) orelse continue;
+            var item = Located{ .adapter_index = adapter_index, .frontend_index = frontend_index, .node = node };
+            if (cached and cachedIdentity(io, &item)) {
+                try result.append(allocator, item);
+                continue;
+            }
+            item.usb = usbDevice(io, adapter_index, frontend_index);
+            if (item.usb.vendor_id.len == 0) item.pci_slot = pciSlot(io, adapter_index, frontend_index);
+            if (cached) storeIdentity(io, item);
+            try result.append(allocator, item);
+        }
+    }
     tuner_ports.mutex.lockUncancelable(io);
     defer tuner_ports.mutex.unlock(io);
     assignKeys(&tuner_ports.registry, result.items);
@@ -215,15 +302,38 @@ pub fn positionKey(buffer: []u8, adapter_index: u8, frontend_index: u8) []const 
     return std.fmt.bufPrint(buffer, "adapter{d}/frontend{d}", .{ adapter_index, frontend_index }) catch unreachable;
 }
 
-fn inspect(io: std.Io, item: Located) ?Frontend {
+fn cachedIdentity(io: std.Io, item: *Located) bool {
+    probes.mutex.lockUncancelable(io);
+    defer probes.mutex.unlock(io);
+    const probe = probes.slot(item.adapter_index, item.frontend_index);
+    if (!probe.matches(item.adapter_index, item.frontend_index, item.node)) return false;
+    item.usb = probe.usb;
+    item.pci_slot = probe.pci_slot;
+    return true;
+}
+
+fn storeIdentity(io: std.Io, item: Located) void {
+    // Just after a hot-plug the node can appear before sysfs is filled in.
+    // An identity read then is not kept, so the next pass reads it again.
+    if (item.usb.vendor_id.len == 0 and item.pci_slot.len == 0) return;
+    probes.mutex.lockUncancelable(io);
+    defer probes.mutex.unlock(io);
+    probes.slot(item.adapter_index, item.frontend_index).* = .{
+        .used = true,
+        .adapter_index = item.adapter_index,
+        .frontend_index = item.frontend_index,
+        .node = item.node,
+        .usb = item.usb,
+        .pci_slot = item.pci_slot,
+    };
+}
+
+/// `now_ms` null reads everything afresh and leaves the cache alone.
+fn inspect(io: std.Io, item: Located, now_ms: ?i64) ?Frontend {
     const mode = tuner_policy.modeOf(io, item.key.slice());
     var frontend = Frontend{ .index = item.frontend_index };
     if (mode != .disabled) {
-        var path_buffer: [80]u8 = undefined;
-        const path = frontendPath(&path_buffer, item.adapter_index, item.frontend_index) catch return null;
-        const file = std.Io.Dir.openFileAbsolute(io, path, .{}) catch return null;
-        defer file.close(io);
-        frontend = inspectFrontend(file, item.frontend_index);
+        frontend = (if (now_ms) |now| inspectCached(io, item, now) else inspectNode(io, item, null)) orelse return null;
     }
     frontend.usb = item.usb;
     frontend.key = item.key;
@@ -233,6 +343,45 @@ fn inspect(io: std.Io, item: Located) ?Frontend {
     frontend.has_ca = nodeExists(io, item.adapter_index, item.frontend_index, "ca");
     frontend.has_network = nodeExists(io, item.adapter_index, item.frontend_index, "net");
     return frontend;
+}
+
+fn inspectCached(io: std.Io, item: Located, now_ms: i64) ?Frontend {
+    var known: ?Frontend = null;
+    {
+        probes.mutex.lockUncancelable(io);
+        defer probes.mutex.unlock(io);
+        const probe = probes.slot(item.adapter_index, item.frontend_index);
+        if (probe.matches(item.adapter_index, item.frontend_index, item.node)) {
+            if (probe.opened) |opened| {
+                if (now_ms - probe.signal_at_ms < signal_refresh_ms) return opened;
+                known = opened;
+            }
+        }
+    }
+    const frontend = inspectNode(io, item, known) orelse return null;
+    probes.mutex.lockUncancelable(io);
+    defer probes.mutex.unlock(io);
+    const probe = probes.slot(item.adapter_index, item.frontend_index);
+    if (probe.matches(item.adapter_index, item.frontend_index, item.node)) {
+        probe.opened = frontend;
+        probe.signal_at_ms = now_ms;
+    }
+    return frontend;
+}
+
+/// Open the node read-only and read its signal, and its capabilities too
+/// unless `known` already has them.
+fn inspectNode(io: std.Io, item: Located, known: ?Frontend) ?Frontend {
+    var path_buffer: [80]u8 = undefined;
+    const path = frontendPath(&path_buffer, item.adapter_index, item.frontend_index) catch return null;
+    const file = std.Io.Dir.openFileAbsolute(io, path, .{}) catch return null;
+    defer file.close(io);
+    if (known) |value| {
+        var frontend = value;
+        frontend.signal = readSignalMetrics(file);
+        return frontend;
+    }
+    return inspectFrontend(file, item.frontend_index);
 }
 
 /// Open a frontend the way tuning does, read-write, and close it again. Linux
@@ -448,4 +597,38 @@ test "sticks sharing a serial number keep their keys whichever of them is plugge
     stored.changed = false;
     assignKeys(&stored, &moved);
     try std.testing.expect(!stored.changed);
+}
+
+test "a cached identity is reused only for the same device node, and an empty one is never kept" {
+    const io = std.testing.io;
+    var item = Located{ .adapter_index = 31, .frontend_index = 7, .node = .{ .inode = 10, .rdev_major = 212, .rdev_minor = 3 } };
+    // A node whose sysfs entry is not filled in yet.
+    storeIdentity(io, item);
+    var probe = item;
+    try std.testing.expect(!cachedIdentity(io, &probe));
+
+    item.usb.vendor_id.set("2040");
+    item.usb.serial.set("4034123456");
+    storeIdentity(io, item);
+    probe = Located{ .adapter_index = 31, .frontend_index = 7, .node = item.node };
+    try std.testing.expect(cachedIdentity(io, &probe));
+    try std.testing.expectEqualStrings("4034123456", probe.usb.serial.slice());
+
+    // Unplugged and plugged back in: same numbers, new node.
+    probe = Located{ .adapter_index = 31, .frontend_index = 7, .node = .{ .inode = 11, .rdev_major = 212, .rdev_minor = 3 } };
+    try std.testing.expect(!cachedIdentity(io, &probe));
+}
+
+test "every present tuner keeps its own cached identity" {
+    const io = std.testing.io;
+    // Adapters 0 and 2 once shared a slot and evicted each other every pass.
+    for ([_]u8{ 20, 22, 24 }) |adapter| {
+        var item = Located{ .adapter_index = adapter, .frontend_index = 0, .node = .{ .inode = adapter } };
+        item.usb.vendor_id.set("045e");
+        storeIdentity(io, item);
+    }
+    for ([_]u8{ 20, 22, 24 }) |adapter| {
+        var probe = Located{ .adapter_index = adapter, .frontend_index = 0, .node = .{ .inode = adapter } };
+        try std.testing.expect(cachedIdentity(io, &probe));
+    }
 }

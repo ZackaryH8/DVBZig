@@ -7,6 +7,7 @@ const app_module = @import("../app.zig");
 const App = app_module.App;
 const scan = @import("../../control/scan.zig");
 const reply = @import("../response.zig");
+const compression = @import("../compression.zig");
 const trusted_network = @import("../trusted_network.zig");
 const logos = @import("../../logos.zig");
 
@@ -221,6 +222,9 @@ fn xmltv(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
     const now_ms = std.Io.Clock.awake.now(app.io).toMilliseconds();
     var url_buffer: [256]u8 = undefined;
     const base = try baseUrl(app, req, &url_buffer);
+    const gzip = compression.acceptsGzip(req);
+    compression.vary(res);
+    var cached_plain: ?[]u8 = null;
     {
         app.xmltv_cache.mutex.lockUncancelable(app.io);
         defer app.xmltv_cache.mutex.unlock(app.io);
@@ -228,25 +232,54 @@ fn xmltv(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
         if (app.xmltv_cache.body) |body| if (same_base and now_ms - app.xmltv_cache.built_at_ms < xmltv_cache_ms) {
             // Copied: the cached buffer can be replaced by another request
             // while this response is still being written.
-            reply.text(res, 200, "application/xml; charset=utf-8", try res.arena.dupe(u8, body));
-            return;
+            if (!gzip) {
+                reply.text(res, 200, xml_type, try res.arena.dupe(u8, body));
+                return;
+            }
+            if (app.xmltv_cache.gzip_body) |packed_body| {
+                compression.markGzip(res);
+                reply.text(res, 200, xml_type, try res.arena.dupe(u8, packed_body));
+                return;
+            }
+            // Cached plain only: compress it below, once, without rebuilding.
+            cached_plain = try res.arena.dupe(u8, body);
         };
     }
-    const resolved = (try resolve(app, res.arena, null)).?;
-    const document = try buildXmltv(app, res.arena, resolved.published, base);
+    const document = cached_plain orelse blk: {
+        const resolved = (try resolve(app, res.arena, null)).?;
+        break :blk try buildXmltv(app, res.arena, resolved.published, base);
+    };
+    // The guide is ~4.6 MB of XML and ~0.7 MB gzipped. Compressed once per
+    // build and kept with the cached document.
+    const packed_body: ?[]u8 = if (gzip) try compression.gzip(res.arena, document) else null;
     {
         app.xmltv_cache.mutex.lockUncancelable(app.io);
         defer app.xmltv_cache.mutex.unlock(app.io);
-        if (app.allocator.dupe(u8, document)) |copy| {
-            if (app.xmltv_cache.body) |old| app.allocator.free(old);
-            app.xmltv_cache.body = copy;
-            app.xmltv_cache.built_at_ms = now_ms;
-            @memcpy(app.xmltv_cache.base[0..base.len], base);
-            app.xmltv_cache.base_len = base.len;
-        } else |_| {}
+        if (cached_plain == null) {
+            if (app.allocator.dupe(u8, document)) |copy| {
+                if (app.xmltv_cache.body) |old| app.allocator.free(old);
+                if (app.xmltv_cache.gzip_body) |old| app.allocator.free(old);
+                app.xmltv_cache.body = copy;
+                app.xmltv_cache.gzip_body = null;
+                app.xmltv_cache.built_at_ms = now_ms;
+                @memcpy(app.xmltv_cache.base[0..base.len], base);
+                app.xmltv_cache.base_len = base.len;
+            } else |_| {}
+        }
+        // Keep the gzip copy only beside the document it was made from.
+        if (packed_body) |value| if (app.xmltv_cache.gzip_body == null and app.xmltv_cache.body != null and app.xmltv_cache.body.?.len == document.len and std.mem.eql(u8, app.xmltv_cache.body.?, document)) {
+            app.xmltv_cache.gzip_body = app.allocator.dupe(u8, value) catch null;
+        };
     }
-    reply.text(res, 200, "application/xml; charset=utf-8", document);
+    if (packed_body) |value| {
+        compression.markGzip(res);
+        reply.text(res, 200, xml_type, value);
+        return;
+    }
+    reply.text(res, 200, xml_type, document);
 }
+
+const xml_type = "application/xml; charset=utf-8";
 
 /// Drop any cached guide, after a change that alters what it publishes.
 pub fn invalidateGuide(app: *App) void {

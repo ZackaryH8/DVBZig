@@ -13,6 +13,7 @@ test {
     _ = @import("http/app.zig");
     _ = @import("http/server.zig");
     _ = @import("http/response.zig");
+    _ = @import("http/compression.zig");
     _ = @import("http/middleware.zig");
     _ = @import("http/trusted_network.zig");
     _ = @import("http/stream_session.zig");

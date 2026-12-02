@@ -210,8 +210,6 @@ CREATE TABLE IF NOT EXISTS epg_programmes (
 
 CREATE INDEX IF NOT EXISTS epg_programmes_channel_time
   ON epg_programmes(channel_id, start_at, end_at);
-CREATE INDEX IF NOT EXISTS epg_programmes_source_seen
-  ON epg_programmes(source_id, last_seen_at);
 
 -- Signed-in sessions survive a restart. Only a SHA-256 of the cookie token is
 -- stored, so this table cannot be used to impersonate anyone. Times are Unix

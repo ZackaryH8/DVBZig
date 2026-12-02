@@ -26,7 +26,15 @@ const migrations = [_]Migration{
     .{ .version = 102, .apply = addCridColumns },
     .{ .version = 103, .apply = addChannelDisplayNameColumn },
     .{ .version = 104, .apply = addTunerLingerColumn },
+    .{ .version = 105, .apply = dropEpgSeenIndex },
 };
+
+/// Nothing queries programmes by when they were last seen, and an EIT
+/// refresh no longer rewrites unchanged rows to bump that time, so the index
+/// was only ever extra writes.
+pub fn dropEpgSeenIndex(self: Database) !void {
+    try self.exec("DROP INDEX IF EXISTS epg_programmes_source_seen;");
+}
 
 pub fn runMigrations(self: Database) !void {
     for (migrations) |migration| {

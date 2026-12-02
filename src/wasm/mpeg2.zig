@@ -996,34 +996,66 @@ pub const Decoder = struct {
 // ==== motion compensation ================================================
 
 fn mc(comptime w: usize, comptime h: usize, dst: []u8, dst_off: usize, dst_stride: usize, src: []const u8, src_base: usize, src_stride: usize, src_w: i32, src_h: i32, x: i32, y: i32, dx: i32, dy: i32, avg: bool) void {
-    const V = @Vector(w, u16);
     const hx: i32 = dx & 1;
     const hy: i32 = dy & 1;
     const sx = std.math.clamp(x + (dx >> 1), 0, src_w - @as(i32, w) - hx);
     const sy = std.math.clamp(y + (dy >> 1), 0, src_h - @as(i32, h) - hy);
-    var s = src_base + @as(usize, @intCast(sy)) * src_stride + @as(usize, @intCast(sx));
-    var d = dst_off;
-    const one: V = @splat(1);
-    const two: V = @splat(2);
+    const s = src_base + @as(usize, @intCast(sy)) * src_stride + @as(usize, @intCast(sx));
     const kind = @as(u2, @intCast(hx)) | (@as(u2, @intCast(hy)) << 1);
+    // One loop per case, chosen once per block rather than per row.
+    switch (kind) {
+        inline else => |k| if (avg) mcRows(w, h, k, true, dst, dst_off, dst_stride, src, s, src_stride) else mcRows(w, h, k, false, dst, dst_off, dst_stride, src, s, src_stride),
+    }
+}
+
+/// Kind bit 0: half-pel horizontally; bit 1: vertically. Each row of the
+/// vertical cases reuses the row below from the previous iteration.
+inline fn mcRows(comptime w: usize, comptime h: usize, comptime kind: u2, comptime avg: bool, dst: []u8, dst_off: usize, dst_stride: usize, src: []const u8, src_off: usize, src_stride: usize) void {
+    const B = @Vector(w, u8);
+    const W = @Vector(w, u16);
+    var s = src_off;
+    var d = dst_off;
+    var above: if (kind == 3) W else B = switch (kind) {
+        2 => loadRow(w, src, s),
+        3 => @as(W, loadRow(w, src, s)) + @as(W, loadRow(w, src, s + 1)),
+        else => undefined,
+    };
     for (0..h) |_| {
-        var p: V = switch (kind) {
-            0 => load(w, src, s),
-            1 => (load(w, src, s) + load(w, src, s + 1) + one) >> one,
-            2 => (load(w, src, s) + load(w, src, s + src_stride) + one) >> one,
-            3 => (load(w, src, s) + load(w, src, s + 1) + load(w, src, s + src_stride) + load(w, src, s + src_stride + 1) + two) >> two,
+        var p: B = switch (kind) {
+            0 => loadRow(w, src, s),
+            1 => roundedMean(loadRow(w, src, s), loadRow(w, src, s + 1)),
+            2 => blk: {
+                const below: B = loadRow(w, src, s + src_stride);
+                defer above = below;
+                break :blk roundedMean(above, below);
+            },
+            3 => blk: {
+                const below = @as(W, loadRow(w, src, s + src_stride)) + @as(W, loadRow(w, src, s + src_stride + 1));
+                defer above = below;
+                break :blk @truncate((above + below + @as(W, @splat(2))) >> @splat(2));
+            },
         };
-        if (avg) p = (p + load(w, dst, d) + one) >> one;
-        const bytes: @Vector(w, u8) = @truncate(p);
-        dst[d..][0..w].* = bytes;
+        if (avg) p = roundedMean(p, loadRow(w, dst, d));
+        dst[d..][0..w].* = p;
         s += src_stride;
         d += dst_stride;
     }
 }
 
-inline fn load(comptime w: usize, buf: []const u8, at: usize) @Vector(w, u16) {
-    const bytes: @Vector(w, u8) = buf[at..][0..w].*;
-    return bytes;
+inline fn loadRow(comptime w: usize, buf: []const u8, at: usize) @Vector(w, u8) {
+    return buf[at..][0..w].*;
+}
+
+/// (a + b + 1) >> 1 without widening.
+inline fn roundedMean(a: anytype, b: @TypeOf(a)) @TypeOf(a) {
+    return (a | b) - ((a ^ b) >> @splat(1));
+}
+
+test "rounded mean matches the widened formula" {
+    for (0..256) |a| for (0..256) |b| {
+        const got = roundedMean(@as(@Vector(1, u8), @splat(@intCast(a))), @as(@Vector(1, u8), @splat(@intCast(b))));
+        try std.testing.expectEqual(@as(u8, @intCast((a + b + 1) >> 1)), got[0]);
+    };
 }
 
 // ==== inverse DCT ========================================================
@@ -1065,13 +1097,66 @@ fn idct(block: *const [64]i32, rows: u8, out: *[64]i32) void {
         const row: F8 = @floatFromInt(@as(@Vector(8, i32), block[v * 8 ..][0..8].*));
         inline for (0..8) |y| tmp[y] += @as(F8, @splat(idct_basis[v][y])) * row;
     }
-    // Horizontal pass: out[y][x] = sum_u tmp[y][u] * k[u][x].
-    for (0..8) |y| {
+    // Horizontal pass: out[y][x] = sum_u tmp[y][u] * k[u][x], done on the
+    // transpose so every multiplier is a constant splat, as above. Taking
+    // tmp[y][u] out of a vector and splatting it cost 64 lane moves a block.
+    // Each sum still runs over u in order, so results are unchanged.
+    const columns = transpose(tmp);
+    var sums: [8]F8 = undefined;
+    inline for (0..8) |x| {
         var acc: F8 = @splat(0);
-        inline for (0..8) |u| acc += @as(F8, @splat(tmp[y][u])) * idct_rows[u];
-        const rounded: @Vector(8, i32) = @intFromFloat(@round(acc));
+        inline for (0..8) |u| acc += @as(F8, @splat(idct_basis[u][x])) * columns[u];
+        sums[x] = acc;
+    }
+    const result = transpose(sums);
+    for (0..8) |y| {
+        const rounded: @Vector(8, i32) = @intFromFloat(roundAway(result[y]));
         out[y * 8 ..][0..8].* = std.math.clamp(rounded, lo, hi);
     }
+}
+
+/// 8x8 transpose in three rounds of two-vector shuffles.
+inline fn transpose(m: [8]F8) [8]F8 {
+    var pairs: [8]F8 = undefined;
+    inline for (.{ 0, 2, 4, 6 }) |i| {
+        pairs[i] = @shuffle(f32, m[i], m[i + 1], [8]i32{ 0, -1, 2, -3, 4, -5, 6, -7 });
+        pairs[i + 1] = @shuffle(f32, m[i], m[i + 1], [8]i32{ 1, -2, 3, -4, 5, -6, 7, -8 });
+    }
+    var u: [8]F8 = undefined;
+    inline for (.{ 0, 1, 4, 5 }) |i| {
+        u[i] = @shuffle(f32, pairs[i], pairs[i + 2], [8]i32{ 0, 1, -1, -2, 4, 5, -5, -6 });
+        u[i + 2] = @shuffle(f32, pairs[i], pairs[i + 2], [8]i32{ 2, 3, -3, -4, 6, 7, -7, -8 });
+    }
+    var r: [8]F8 = undefined;
+    inline for (0..4) |i| {
+        r[i] = @shuffle(f32, u[i], u[i + 4], [8]i32{ 0, 1, 2, 3, -1, -2, -3, -4 });
+        r[i + 4] = @shuffle(f32, u[i], u[i + 4], [8]i32{ 4, 5, 6, 7, -5, -6, -7, -8 });
+    }
+    return r;
+}
+
+test "transpose" {
+    var m: [8]F8 = undefined;
+    for (0..8) |y| {
+        var row: [8]f32 = undefined;
+        for (0..8) |x| row[x] = @floatFromInt(y * 8 + x);
+        m[y] = row;
+    }
+    const flipped = transpose(m);
+    for (0..8) |y| {
+        const out: [8]f32 = flipped[y];
+        for (0..8) |x| try std.testing.expectEqual(@as(f32, @floatFromInt(x * 8 + y)), out[x]);
+    }
+}
+
+/// `@round` (half away from zero) on a vector, from SIMD trunc, compare and
+/// select. WebAssembly has no such rounding instruction (`nearest` rounds
+/// half to even), so a vector `@round` became one compiler-rt `roundf` call
+/// per lane: 16% of all decode time. Results are bit-identical.
+inline fn roundAway(v: F8) F8 {
+    const whole = @trunc(v);
+    const step = @select(f32, v < @as(F8, @splat(0)), @as(F8, @splat(-1)), @as(F8, @splat(1)));
+    return @select(f32, @abs(v - whole) >= @as(F8, @splat(0.5)), whole + step, whole);
 }
 
 fn isDcOnly(block: *const [64]i32) bool {

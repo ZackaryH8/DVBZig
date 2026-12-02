@@ -83,6 +83,21 @@ const matrix: [64][32]f32 = blk: {
     break :blk n;
 };
 
+const F8 = @Vector(8, f32);
+
+/// `matrix` by column, eight rows to a vector: matrix_columns[k][g] holds
+/// N[8g ... 8g + 7][k].
+const matrix_columns: [32][8]F8 = blk: {
+    @setEvalBranchQuota(100000);
+    var m: [32][8]F8 = undefined;
+    for (0..32) |k| for (0..8) |g| {
+        var lanes: [8]f32 = undefined;
+        for (0..8) |lane| lanes[lane] = matrix[g * 8 + lane][k];
+        m[k][g] = lanes;
+    };
+    break :blk m;
+};
+
 const Mark = struct { offset: u64, pts: f64 };
 
 pub const Decoder = struct {
@@ -296,22 +311,37 @@ pub const Decoder = struct {
     }
 
     /// Polyphase synthesis of 32 subband samples into 32 PCM samples.
+    ///
+    /// Vectorised across outputs, eight at a time: each lane still sums its
+    /// terms in the same order as the scalar loops did, so the PCM is
+    /// unchanged; the scalar version was a tenth of all SD decode time.
     fn synthesise(self: *Decoder, ch: usize, s: *const [32]f32, out: []f32, step: usize) void {
         const v = &self.v[ch];
+        // Always a multiple of 64, so no run of 8 below wraps the ring.
         const off = (self.v_offset[ch] + 1024 - 64) & 1023;
         self.v_offset[ch] = off;
-        for (0..64) |i| {
-            var acc: f32 = 0;
-            for (0..32) |k| acc += matrix[i][k] * s[k];
-            v[(off + i) & 1023] = acc;
+        std.debug.assert(off % 64 == 0);
+
+        // Matrixing: v[off + i] = sum_k N[i][k] * s[k].
+        var sums: [8]F8 = @splat(@splat(0));
+        for (0..32) |k| {
+            const sample: F8 = @splat(s[k]);
+            inline for (0..8) |g| sums[g] += matrix_columns[k][g] * sample;
         }
-        for (0..32) |j| {
-            var acc: f32 = 0;
+        inline for (0..8) |g| v[off + g * 8 ..][0..8].* = sums[g];
+
+        // Windowing: out[j] = sum_i D[64i + j] v[128i + j] + D[64i + 32 + j] v[128i + 96 + j].
+        inline for (0..4) |jg| {
+            const j = jg * 8;
+            var acc: F8 = @splat(0);
             for (0..8) |i| {
-                acc += window[i * 64 + j] * v[(off + i * 128 + j) & 1023];
-                acc += window[i * 64 + 32 + j] * v[(off + i * 128 + 96 + j) & 1023];
+                const near = (off + i * 128 + j) & 1023;
+                const far = (off + i * 128 + 96 + j) & 1023;
+                acc += @as(F8, window[i * 64 + j ..][0..8].*) * @as(F8, v[near..][0..8].*);
+                acc += @as(F8, window[i * 64 + 32 + j ..][0..8].*) * @as(F8, v[far..][0..8].*);
             }
-            out[j * step] = std.math.clamp(acc, -1.0, 1.0);
+            const clamped: [8]f32 = std.math.clamp(acc, @as(F8, @splat(-1.0)), @as(F8, @splat(1.0)));
+            inline for (0..8) |lane| out[(j + lane) * step] = clamped[lane];
         }
     }
 };

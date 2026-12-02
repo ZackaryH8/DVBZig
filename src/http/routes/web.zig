@@ -4,6 +4,7 @@ const app_module = @import("../app.zig");
 const App = app_module.App;
 const reply = @import("../response.zig");
 const tls = @import("../../tls.zig");
+const compression = @import("../compression.zig");
 
 /// Static assets and health probes need no application state, so they are
 /// served concurrently and a health check never waits behind the API.
@@ -34,16 +35,16 @@ fn ready(_: *App, _: *httpz.Request, res: *httpz.Response) !void {
     reply.text(res, 200, "text/plain; charset=utf-8", "ready\n");
 }
 
-fn index(app: *App, _: *httpz.Request, res: *httpz.Response) !void {
-    return asset(app, res, "index.html", "text/html; charset=utf-8");
+fn index(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
+    return asset(app, req, res, "index.html", "text/html; charset=utf-8");
 }
 
-fn css(app: *App, _: *httpz.Request, res: *httpz.Response) !void {
-    return asset(app, res, "app.css", "text/css; charset=utf-8");
+fn css(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
+    return asset(app, req, res, "app.css", "text/css; charset=utf-8");
 }
 
-fn javascript(app: *App, _: *httpz.Request, res: *httpz.Response) !void {
-    return asset(app, res, "app.js", "application/javascript; charset=utf-8");
+fn javascript(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
+    return asset(app, req, res, "app.js", "application/javascript; charset=utf-8");
 }
 
 fn tlsInfo(_: *App, _: *httpz.Request, res: *httpz.Response) !void {
@@ -95,9 +96,48 @@ fn tvAsset(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
         reply.text(res, 404, "text/plain; charset=utf-8", "Asset not found\n");
         return;
     }
+    // Vite names everything under assets/ by its content hash.
+    const caching: Caching = if (std.mem.startsWith(u8, name, "assets/")) .immutable else .revalidate;
+    return sendFile(app, req, res, file, stat, name, tvContentType(name), caching);
+}
+
+const Caching = enum {
+    /// The name changes whenever the content does.
+    immutable,
+    /// Same name, new content after an upgrade: check every time, cheaply.
+    revalidate,
+};
+
+/// Send a static file with an ETag (a repeat visit gets 304 and no body),
+/// a cache policy, and gzip when the client takes it.
+fn sendFile(app: *App, req: *httpz.Request, res: *httpz.Response, file: std.Io.File, stat: std.Io.File.Stat, name: []const u8, content_type: []const u8, caching: Caching) !void {
+    const etag = try std.fmt.allocPrint(res.arena, "W/\"{x}-{x}\"", .{ stat.size, @as(u128, @bitCast(@as(i128, stat.mtime.nanoseconds))) });
+    res.header("ETag", etag);
+    res.header("Cache-Control", switch (caching) {
+        .immutable => "public, max-age=31536000, immutable",
+        .revalidate => "no-cache",
+    });
+    const compress = compression.compressible(content_type) and stat.size >= 1024;
+    if (compress) compression.vary(res);
+    if (req.header("if-none-match")) |tags| {
+        var candidates = std.mem.splitScalar(u8, tags, ',');
+        while (candidates.next()) |candidate| {
+            const tag = std.mem.trim(u8, candidate, " \t");
+            if (std.mem.eql(u8, tag, etag) or std.mem.eql(u8, tag, etag[2..]) or std.mem.eql(u8, tag, "*")) {
+                reply.empty(res, 304);
+                return;
+            }
+        }
+    }
     const body = try res.arena.alloc(u8, @intCast(stat.size));
     const length = try file.readPositionalAll(app.io, body, 0);
-    reply.text(res, 200, tvContentType(name), body[0..length]);
+    if (compress and compression.acceptsGzip(req)) {
+        const packed_body = try app.asset_gzip.get(app.io, app.allocator, res.arena, name, stat.size, stat.mtime.nanoseconds, body[0..length]);
+        compression.markGzip(res);
+        reply.text(res, 200, content_type, packed_body);
+        return;
+    }
+    reply.text(res, 200, content_type, body[0..length]);
 }
 
 const max_tv_asset_bytes = 8 * 1024 * 1024;
@@ -158,7 +198,7 @@ fn tvContentType(name: []const u8) []const u8 {
     return "application/octet-stream";
 }
 
-fn asset(app: *App, res: *httpz.Response, name: []const u8, content_type: []const u8) !void {
+fn asset(app: *App, req: *httpz.Request, res: *httpz.Response, name: []const u8, content_type: []const u8) !void {
     var system_path: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const configured = try std.fmt.bufPrint(&system_path, "{s}/{s}", .{ app.settings.web_dir, name });
     var development_path: [64]u8 = undefined;
@@ -172,9 +212,7 @@ fn asset(app: *App, res: *httpz.Response, name: []const u8, content_type: []cons
     defer file.close(app.io);
     const stat = try file.stat(app.io);
     if (stat.size > 1024 * 1024) return error.AssetTooLarge;
-    const body = try res.arena.alloc(u8, @intCast(stat.size));
-    const length = try file.readPositionalAll(app.io, body, 0);
-    reply.text(res, 200, content_type, body[0..length]);
+    return sendFile(app, req, res, file, stat, name, content_type, .revalidate);
 }
 
 test "TV asset paths remain beneath the TV mount" {

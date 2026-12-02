@@ -16,6 +16,7 @@ const mux_control = @import("../control/mux_manager.zig");
 const device_monitor = @import("../control/device_monitor.zig");
 const hdhomerun_discovery = @import("../hdhomerun/discovery.zig");
 const reply = @import("response.zig");
+const compression = @import("compression.zig");
 const logging = @import("../log.zig");
 
 const http_log = std.log.scoped(.http);
@@ -108,6 +109,8 @@ fn clientHost(address: []const u8) []const u8 {
 const XmltvCache = struct {
     mutex: std.Io.Mutex = .init,
     body: ?[]u8 = null,
+    /// `body` gzipped, made on the first request that takes gzip.
+    gzip_body: ?[]u8 = null,
     built_at_ms: i64 = 0,
     /// The base URL the cached guide's logo links were written against. A
     /// client reaching DVBZig by another host name gets a fresh build.
@@ -152,6 +155,8 @@ pub const App = struct {
     media_activity_mutex: std.Io.Mutex = .init,
     media_activity: MediaActivity = .{},
     xmltv_cache: XmltvCache = .{},
+    /// gzip copies of the web bundles.
+    asset_gzip: compression.AssetCache = .{},
     // Disowned HTTP live-stream workers outlive the request worker. Keep the
     // sockets by their already-allocated stream-registry handle so shutdown
     // can interrupt a blocked write and wait until no detached worker can
@@ -347,6 +352,8 @@ pub const App = struct {
         self.muxes.deinit();
         self.allocator.destroy(self.muxes);
         if (self.xmltv_cache.body) |body| self.allocator.free(body);
+        if (self.xmltv_cache.gzip_body) |body| self.allocator.free(body);
+        self.asset_gzip.deinit(self.allocator);
         if (self.dummy_password_hash) |hash| self.allocator.free(hash);
         for (self.media_dbs) |slot| slot.db.deinit();
         self.db.deinit();

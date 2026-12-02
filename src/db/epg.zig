@@ -162,7 +162,18 @@ pub fn upsertBroadcastEitEvents(self: Database, events: []const psi.EitEvent) !u
             // the identifiers the schedule section already delivered.
             "programme_crid = COALESCE(excluded.programme_crid, epg_programmes.programme_crid), " ++
             "series_crid = COALESCE(excluded.series_crid, epg_programmes.series_crid), " ++
-            "version = excluded.version, last_seen_at = CURRENT_TIMESTAMP;",
+            "version = excluded.version " ++
+            // A refresh re-delivers almost every event unchanged. Rewriting
+            // those rows anyway cost ~25 MB of WAL per pass over a 42k-row
+            // guide (measured 2026-12-02); skipping them costs nothing.
+            "WHERE epg_programmes.end_at IS NOT excluded.end_at OR epg_programmes.title IS NOT excluded.title " ++
+            "OR epg_programmes.subtitle IS NOT excluded.subtitle OR epg_programmes.description IS NOT excluded.description " ++
+            "OR epg_programmes.categories_json IS NOT excluded.categories_json " ++
+            "OR epg_programmes.has_subtitles IS NOT excluded.has_subtitles " ++
+            "OR epg_programmes.has_audio_description IS NOT excluded.has_audio_description " ++
+            "OR epg_programmes.version IS NOT excluded.version " ++
+            "OR (excluded.programme_crid IS NOT NULL AND epg_programmes.programme_crid IS NOT excluded.programme_crid) " ++
+            "OR (excluded.series_crid IS NOT NULL AND epg_programmes.series_crid IS NOT excluded.series_crid);",
     );
     defer _ = c.sqlite3_finalize(statement);
     const authority_lookup = try self.prepare("SELECT COALESCE(default_authority, '') FROM channels WHERE id = ?;");
@@ -173,6 +184,10 @@ pub fn upsertBroadcastEitEvents(self: Database, events: []const psi.EitEvent) !u
     var authority_channel_len: usize = 0;
     var authority: [psi.Crid.max_crid_len]u8 = undefined;
     var authority_len: usize = 0;
+    // Whether the current run's channel is in the catalogue, from the same
+    // lookup. An unchanged row reports no changes, so `sqlite3_changes`
+    // can no longer tell a stored event from one the guard skipped.
+    var channel_known = false;
 
     var inserted: u32 = 0;
     for (events) |event| {
@@ -199,8 +214,10 @@ pub fn upsertBroadcastEitEvents(self: Database, events: []const psi.EitEvent) !u
             @memcpy(authority_channel[0..channel_id.len], channel_id);
             authority_channel_len = channel_id.len;
             authority_len = 0;
+            channel_known = false;
             try bindText(authority_lookup, 1, channel_id);
             if (c.sqlite3_step(authority_lookup) == c.SQLITE_ROW) {
+                channel_known = true;
                 const text = std.mem.span(c.sqlite3_column_text(authority_lookup, 0) orelse return error.DatabaseError);
                 if (text.len <= authority.len) {
                     @memcpy(authority[0..text.len], text);
@@ -216,8 +233,9 @@ pub fn upsertBroadcastEitEvents(self: Database, events: []const psi.EitEvent) !u
         try bindText(statement, 15, channel_id);
         if (c.sqlite3_step(statement) != c.SQLITE_DONE) return error.DatabaseError;
         // Rows for channels outside the catalogue are skipped by the
-        // WHERE EXISTS guard and must not be counted as stored.
-        if (c.sqlite3_changes(self.handle) > 0) inserted += 1;
+        // WHERE EXISTS guard and must not be counted as stored. An event
+        // that is already stored unchanged still counts: the guide holds it.
+        if (channel_known) inserted += 1;
         try resetStatement(statement);
     }
     if (inserted > 0) {
@@ -517,6 +535,45 @@ test "an ingest that stores nothing leaves the existing guide alone" {
     // now empty" and take the guide with it.
     try std.testing.expectEqual(@as(u32, 0), try database.upsertBroadcastEitEvents(&.{}));
     try std.testing.expectEqual(@as(u32, 1), try database.epgProgrammeCount());
+}
+
+test "a re-delivered unchanged event is counted but not rewritten" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path_len = try tmp.dir.realPath(std.testing.io, &path_buffer);
+    const database = try testGuideDatabase(path_buffer[0..path_len]);
+    defer database.deinit();
+
+    try database.exec("CREATE TEMP TABLE rewrites(n INTEGER);");
+    try database.exec("CREATE TEMP TRIGGER count_rewrites AFTER UPDATE ON epg_programmes BEGIN INSERT INTO rewrites VALUES (1); END;");
+    const rewrites = struct {
+        fn count(db: Database) !i64 {
+            const statement = try db.prepare("SELECT COUNT(*) FROM rewrites;");
+            defer _ = c.sqlite3_finalize(statement);
+            if (c.sqlite3_step(statement) != c.SQLITE_ROW) return error.DatabaseError;
+            return c.sqlite3_column_int64(statement, 0);
+        }
+    }.count;
+
+    var event = try testEvent(database, 7, "+1 hour", "+2 hours");
+    event.title.setDvb("News");
+    try std.testing.expectEqual(@as(u32, 1), try database.upsertBroadcastEitEvents(&.{event}));
+    // The same event again: still in the guide, so still counted, but the
+    // row is left alone.
+    try std.testing.expectEqual(@as(u32, 1), try database.upsertBroadcastEitEvents(&.{event}));
+    try std.testing.expectEqual(@as(i64, 0), try rewrites(database));
+
+    event.title.setDvb("Weather");
+    try std.testing.expectEqual(@as(u32, 1), try database.upsertBroadcastEitEvents(&.{event}));
+    try std.testing.expectEqual(@as(i64, 1), try rewrites(database));
+    const guide = try database.listGuide(null, "2000-01-01T00:00:00Z", "2999-01-01T00:00:00Z");
+    defer {
+        for (guide) |programme| programme.deinit(std.testing.allocator);
+        std.testing.allocator.free(guide);
+    }
+    try std.testing.expectEqual(@as(usize, 1), guide.len);
+    try std.testing.expectEqualStrings("Weather", guide[0].title);
 }
 
 test "broadcast EIT events upsert into the guide by DVB channel identity" {
