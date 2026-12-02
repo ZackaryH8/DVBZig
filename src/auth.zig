@@ -208,7 +208,7 @@ pub const LoginLimiter = struct {
     pub fn retryAfter(self: *LoginLimiter, io: std.Io, address: [16]u8, now: i64) ?i64 {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
-        const entry = self.lookup(address) orelse return null;
+        const entry = self.lookup(key(address)) orelse return null;
         if (entry.locked_until > now) return entry.locked_until - now;
         return null;
     }
@@ -216,7 +216,7 @@ pub const LoginLimiter = struct {
     pub fn recordFailure(self: *LoginLimiter, io: std.Io, address: [16]u8, now: i64) void {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
-        const entry = self.lookup(address) orelse self.claim(address, now);
+        const entry = self.lookup(key(address)) orelse self.claim(key(address), now);
         if (now - entry.window_start > window_seconds) {
             entry.window_start = now;
             entry.failures = 0;
@@ -233,7 +233,7 @@ pub const LoginLimiter = struct {
     pub fn recordSuccess(self: *LoginLimiter, io: std.Io, address: [16]u8) void {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
-        if (self.lookup(address)) |entry| entry.* = .{};
+        if (self.lookup(key(address))) |entry| entry.* = .{};
     }
 
     fn lookup(self: *LoginLimiter, address: [16]u8) ?*Entry {
@@ -243,17 +243,36 @@ pub const LoginLimiter = struct {
         return null;
     }
 
+    /// A free slot, else the least recently seen address that is not locked
+    /// out: cycling through addresses must not push a lockout out of the
+    /// table. Only when every slot is locked does the oldest one go.
     fn claim(self: *LoginLimiter, address: [16]u8, now: i64) *Entry {
-        var oldest = &self.entries[0];
+        var oldest: ?*Entry = null;
+        var oldest_locked = &self.entries[0];
         for (&self.entries) |*entry| {
             if (!entry.used) {
                 oldest = entry;
                 break;
             }
-            if (entry.last_seen < oldest.last_seen) oldest = entry;
+            if (entry.locked_until > now) {
+                if (entry.last_seen < oldest_locked.last_seen or oldest_locked.locked_until <= now) oldest_locked = entry;
+                continue;
+            }
+            if (oldest == null or entry.last_seen < oldest.?.last_seen) oldest = entry;
         }
-        oldest.* = .{ .used = true, .address = address, .window_start = now, .last_seen = now };
-        return oldest;
+        const slot = oldest orelse oldest_locked;
+        slot.* = .{ .used = true, .address = address, .window_start = now, .last_seen = now };
+        return slot;
+    }
+
+    /// One device on IPv6 usually holds a whole /64, so that is what is
+    /// counted; IPv4 (stored IPv4-mapped) is counted per address.
+    fn key(address: [16]u8) [16]u8 {
+        const mapped_prefix = [_]u8{0} ** 10 ++ [_]u8{ 0xff, 0xff };
+        if (std.mem.eql(u8, address[0..12], &mapped_prefix)) return address;
+        var out = address;
+        @memset(out[8..], 0);
+        return out;
     }
 };
 
@@ -339,4 +358,26 @@ test "repeated failures lock out one address without affecting others" {
     try std.testing.expect(limiter.retryAfter(std.testing.io, attacker, 101) != null);
     try std.testing.expect(limiter.retryAfter(std.testing.io, neighbour, 101) == null);
     try std.testing.expect(limiter.retryAfter(std.testing.io, attacker, 101 + LoginLimiter.lockout_seconds) == null);
+}
+
+test "a lockout survives a flood of other addresses and covers an IPv6 /64" {
+    var limiter = LoginLimiter{};
+    var attacker: [16]u8 = @splat(0);
+    attacker[0] = 0x20;
+    attacker[1] = 0x01;
+    for (0..LoginLimiter.max_failures) |_| limiter.recordFailure(std.testing.io, attacker, 100);
+    try std.testing.expect(limiter.retryAfter(std.testing.io, attacker, 101) != null);
+    // Another address in the same /64 is the same device.
+    var sibling = attacker;
+    sibling[15] = 0x99;
+    try std.testing.expect(limiter.retryAfter(std.testing.io, sibling, 101) != null);
+    // Hundreds of fresh addresses do not evict the lockout.
+    for (0..1000) |index| {
+        var other: [16]u8 = @splat(0);
+        other[10] = 0xff;
+        other[11] = 0xff;
+        std.mem.writeInt(u32, other[12..16], @intCast(index + 1), .big);
+        limiter.recordFailure(std.testing.io, other, 101);
+    }
+    try std.testing.expect(limiter.retryAfter(std.testing.io, attacker, 102) != null);
 }

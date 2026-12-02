@@ -18,6 +18,7 @@ services:
     #   DVBZIG_HTTPS_PORT: "6443"         # HTTPS for HD in the browser TV app; "0" turns it off
     #   TZ: "Europe/London"               # time zone for the daily guide refresh
     #   DVBZIG_TRUSTED_NETWORKS: "..."    # who may use Plex/streams; default: all private ranges
+    #   DVBZIG_ALLOWED_HOSTS: "tv.example.com" # a host name of your own, if you use one
     #   DVBZIG_TUNER_LINGER_SECONDS: "30" # keep a channel tuned this long after the last viewer
     #   DVBZIG_INSTANCE_NAME: "DVBZig"    # name for a new install; rename later in Settings
     #   DVBZIG_LOG_LEVEL: "info"

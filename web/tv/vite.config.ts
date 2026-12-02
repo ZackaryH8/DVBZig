@@ -61,9 +61,11 @@ export default defineConfig({
   server: {
     port: 5174,
     proxy: {
+      // The browser's own Host is kept, so it matches the Origin header
+      // DVBZig checks on every sign-in and change (see http/app.zig).
       '/api': {
         target: backendTarget,
-        changeOrigin: true
+        changeOrigin: false
       },
       '/healthz': {
         target: backendTarget,

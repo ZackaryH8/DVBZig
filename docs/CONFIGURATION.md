@@ -31,6 +31,7 @@ docker compose up -d
 | `DVBZIG_PORT` | `6565` | Port for the web console, Plex/HDHomeRun and streams. Passed to the server as `DVBZIG_HTTP_PORT`. |
 | `DVBZIG_BIND_ADDRESS` | all interfaces | See [below](#server-variables). |
 | `DVBZIG_TRUSTED_NETWORKS` | private ranges | See [below](#server-variables). |
+| `DVBZIG_ALLOWED_HOSTS` | — | See [below](#server-variables). |
 | `DVBZIG_TUNER_LINGER_SECONDS` | `30` | See [below](#server-variables). |
 | `DVBZIG_FAST_START_SECONDS` | `5` | See [below](#server-variables). |
 | `DVBZIG_INSTANCE_NAME` | — | See [below](#server-variables). |
@@ -160,6 +161,24 @@ address, so keep that range if Plex runs in Docker without host networking.
 
 Each entry needs a prefix length. Write `192.168.1.50/32` for a single
 machine; a bare `192.168.1.50` is refused at startup.
+
+### `DVBZIG_ALLOWED_HOSTS`
+
+Default: blank. DVBZig only answers requests addressed to a name it knows is
+local: an IP address, `localhost`, this machine's host name, a name without
+dots (`media-server`), or one ending in `.local`, `.lan`, `.home`,
+`.internal` or `.home.arpa`. Anything else gets `421` and a message naming
+this setting.
+
+This stops DNS rebinding, where a website you visit points its own domain at
+DVBZig's address so that your browser, which is inside your network, passes
+the trusted-network check on the site's behalf.
+
+If you reach DVBZig by a name of your own, list it here, comma-separated:
+`tv.example.com` for one name, `.example.com` for that domain and everything
+under it (a Tailscale name, for example `.tailnet-1234.ts.net`), or `*` to
+turn the check off. A reverse proxy's public name goes here too, because
+sign-ins and changes made through it carry that name.
 
 ### `DVBZIG_TUNER_LINGER_SECONDS`
 

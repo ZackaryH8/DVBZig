@@ -117,6 +117,7 @@ fn sendFile(app: *App, req: *httpz.Request, res: *httpz.Response, file: std.Io.F
         .immutable => "public, max-age=31536000, immutable",
         .revalidate => "no-cache",
     });
+    if (std.mem.startsWith(u8, content_type, "text/html")) pageHeaders(res);
     const compress = compression.compressible(content_type) and stat.size >= 1024;
     if (compress) compression.vary(res);
     if (req.header("if-none-match")) |tags| {
@@ -138,6 +139,15 @@ fn sendFile(app: *App, req: *httpz.Request, res: *httpz.Response, file: std.Io.F
         return;
     }
     reply.text(res, 200, content_type, body[0..length]);
+}
+
+/// Headers for DVBZig's own pages: no other site may frame them (so a
+/// signed-in console cannot be overlaid and clicked through), plugins and a
+/// foreign `<base>` are refused, and addresses are not leaked in Referer.
+fn pageHeaders(res: *httpz.Response) void {
+    res.header("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'");
+    res.header("X-Frame-Options", "DENY");
+    res.header("Referrer-Policy", "same-origin");
 }
 
 const max_tv_asset_bytes = 8 * 1024 * 1024;

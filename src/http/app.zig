@@ -17,6 +17,7 @@ const device_monitor = @import("../control/device_monitor.zig");
 const hdhomerun_discovery = @import("../hdhomerun/discovery.zig");
 const reply = @import("response.zig");
 const compression = @import("compression.zig");
+const host_check = @import("host_check.zig");
 const logging = @import("../log.zig");
 
 const http_log = std.log.scoped(.http);
@@ -157,6 +158,11 @@ pub const App = struct {
     xmltv_cache: XmltvCache = .{},
     /// gzip copies of the web bundles.
     asset_gzip: compression.AssetCache = .{},
+    /// This machine's host name, which `Host` may always name.
+    machine_name: [64]u8 = @splat(0),
+    machine_name_len: u8 = 0,
+    /// Requests refused for naming a host DVBZig does not answer to.
+    foreign_host_refusals: std.atomic.Value(u64) = .init(0),
     // Disowned HTTP live-stream workers outlive the request worker. Keep the
     // sockets by their already-allocated stream-registry handle so shutdown
     // can interrupt a blocked write and wait until no detached worker can
@@ -203,6 +209,13 @@ pub const App = struct {
             .streams = streams.Registry.init(io),
         };
         errdefer app.db.deinit();
+        var uts: std.os.linux.utsname = undefined;
+        if (std.os.linux.errno(std.os.linux.uname(&uts)) == .SUCCESS) {
+            const name = std.mem.sliceTo(&uts.nodename, 0);
+            const length = @min(name.len, app.machine_name.len);
+            @memcpy(app.machine_name[0..length], name[0..length]);
+            app.machine_name_len = @intCast(length);
+        }
         var opened: usize = 0;
         errdefer for (app.media_dbs[0..opened]) |slot| slot.db.deinit();
         for (&app.media_dbs) |*slot| {
@@ -632,6 +645,8 @@ pub const App = struct {
         self.telemetry.recordRequest();
         const class: RouteClass = if (req.route_data) |data| @as(*const RouteClass, @ptrCast(@alignCast(data))).* else .api;
         const started_us = std.Io.Clock.awake.now(self.io).toMicroseconds();
+        if (!self.acceptsHost(req, res)) return;
+        if (class != .media and !self.sameOrigin(req, res)) return;
         self.route(class, action, req, res) catch |err| {
             const elapsed_us = std.Io.Clock.awake.now(self.io).toMicroseconds() - started_us;
             http_log.err("{s} {s} from {f} failed after {f}: {s}", .{ methodName(req), req.url.path, req.address, logging.duration(@divTrunc(elapsed_us, 1000)), @errorName(err) });
@@ -639,6 +654,42 @@ pub const App = struct {
         };
         const elapsed_us = std.Io.Clock.awake.now(self.io).toMicroseconds() - started_us;
         logRequest(class, req, res, elapsed_us);
+    }
+
+    /// Refuse a request whose `Host` is not a name of this server, the
+    /// defence against DNS rebinding (see host_check.zig).
+    fn acceptsHost(self: *App, req: *httpz.Request, res: *httpz.Response) bool {
+        const host = req.header("host");
+        if (host_check.allowed(host, self.machine_name[0..self.machine_name_len], self.settings.allowed_hosts)) return true;
+        const name = host_check.hostPart(host orelse "") orelse (host orelse "");
+        const count = self.foreign_host_refusals.fetchAdd(1, .monotonic) + 1;
+        if (count == 1 or count % 100 == 0) {
+            http_log.warn("refused a request from {f} for the host name \"{s}\" ({d} so far); if that is how you reach DVBZig, add it to DVBZIG_ALLOWED_HOSTS", .{ req.address, name, count });
+        }
+        res.status = 421;
+        res.header("Content-Type", "text/plain; charset=utf-8");
+        res.header("X-Content-Type-Options", "nosniff");
+        res.header("Cache-Control", "no-store");
+        res.body = std.fmt.allocPrint(res.arena, "DVBZig does not answer to the name \"{s}\".\nIf that is how you reach it, add it to DVBZIG_ALLOWED_HOSTS and restart DVBZig, or use its IP address.\n", .{name}) catch "DVBZig does not answer to this host name.\n";
+        return false;
+    }
+
+    /// A state-changing API call from a browser must come from DVBZig's own
+    /// pages. The session cookie is SameSite=Strict, but every port on the
+    /// same address counts as the same site, so another web app on this
+    /// machine could otherwise make signed-in requests.
+    fn sameOrigin(self: *App, req: *httpz.Request, res: *httpz.Response) bool {
+        switch (req.method) {
+            .GET, .HEAD, .OPTIONS => return true,
+            else => {},
+        }
+        // Browsers send Origin with every POST/PUT/DELETE; tools such as curl
+        // do not, and are not what this defends against.
+        const origin = req.header("origin") orelse return true;
+        if (originAllowed(origin, req.header("host") orelse "", self.settings.allowed_hosts)) return true;
+        std.log.scoped(.auth).warn("refused a {s} {s} from {f}: it came from the page {s}, not DVBZig's own", .{ methodName(req), req.url.path, req.address, origin });
+        reply.json(res, 403, "{\"error\":\"this request came from another site's page; if you reach DVBZig through a proxy, add its name to DVBZIG_ALLOWED_HOSTS\"}");
+        return false;
     }
 
     /// The access log. Routine requests are `debug` under the `http` scope
@@ -727,4 +778,47 @@ test "client host drops the port but keeps IPv6 addresses whole" {
     try std.testing.expectEqualStrings("192.168.0.20", clientHost("192.168.0.20:53211"));
     try std.testing.expectEqualStrings("[::1]", clientHost("[::1]:6565"));
     try std.testing.expectEqualStrings("", clientHost(""));
+}
+
+/// `https://tv.example.com:8443` against the request's `Host`: the same
+/// authority, or a name the operator listed in DVBZIG_ALLOWED_HOSTS (a reverse
+/// proxy usually rewrites `Host` to DVBZig's own address).
+fn originAllowed(origin: []const u8, host: []const u8, allowed_hosts: []const u8) bool {
+    const separator = std.mem.indexOf(u8, origin, "://") orelse return false;
+    const authority = origin[separator + 3 ..];
+    if (authority.len == 0 or std.mem.indexOfScalar(u8, authority, '/') != null) return false;
+    if (std.ascii.eqlIgnoreCase(authority, std.mem.trim(u8, host, " \t"))) return true;
+    // Default ports are left out of Origin but may be written in Host.
+    const scheme = origin[0..separator];
+    const default_port: []const u8 = if (std.ascii.eqlIgnoreCase(scheme, "https")) ":443" else ":80";
+    const trimmed_host = std.mem.trim(u8, host, " \t");
+    if (trimmed_host.len == authority.len + default_port.len and std.ascii.eqlIgnoreCase(trimmed_host[0..authority.len], authority) and std.mem.eql(u8, trimmed_host[authority.len..], default_port)) return true;
+    if (allowed_hosts.len == 0) return false;
+    const origin_host = host_check.hostPart(authority) orelse return false;
+    // Only the operator's own entries count here; the built-in local names
+    // are exactly the other apps on this network the check is about.
+    var entries = std.mem.splitScalar(u8, allowed_hosts, ',');
+    while (entries.next()) |entry_raw| {
+        const entry = std.mem.trim(u8, entry_raw, " \t");
+        if (entry.len == 0) continue;
+        if (std.mem.eql(u8, entry, "*")) return true;
+        if (entry[0] == '.') {
+            if (std.ascii.eqlIgnoreCase(origin_host, entry[1..])) return true;
+            if (origin_host.len > entry.len and std.ascii.eqlIgnoreCase(origin_host[origin_host.len - entry.len ..], entry)) return true;
+        } else if (std.ascii.eqlIgnoreCase(origin_host, entry)) return true;
+    }
+    return false;
+}
+
+test "state-changing requests must come from DVBZig's own pages" {
+    try std.testing.expect(originAllowed("http://192.168.1.20:6565", "192.168.1.20:6565", ""));
+    try std.testing.expect(originAllowed("https://media-server:6443", "media-server:6443", ""));
+    try std.testing.expect(originAllowed("http://tv.lan", "tv.lan:80", ""));
+    // Another app on the same machine: same site, different origin.
+    try std.testing.expect(!originAllowed("http://192.168.1.20:8123", "192.168.1.20:6565", ""));
+    try std.testing.expect(!originAllowed("null", "192.168.1.20:6565", ""));
+    try std.testing.expect(!originAllowed("https://attacker.example", "192.168.1.20:6565", ""));
+    // Behind a reverse proxy that passes DVBZig's own address as Host.
+    try std.testing.expect(originAllowed("https://tv.example.com", "192.168.1.20:6565", "tv.example.com"));
+    try std.testing.expect(!originAllowed("https://tv.example.com.attacker.example", "192.168.1.20:6565", "tv.example.com"));
 }

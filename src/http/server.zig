@@ -27,7 +27,16 @@ pub fn serve(app: *App) !void {
         // httpz calls `pauseAccept` and stops accepting altogether, and Plex
         // holds keep-alive connections while issuing `discover.json` and
         // `lineup.json` in parallel.
-        .workers = .{ .count = 1, .min_conn = 4, .max_conn = 128 },
+        //
+        // The timeouts are what stop idle sockets from holding that cap: a
+        // client that connects and sends nothing (or trickles a request) is
+        // dropped after `request` seconds, and an idle keep-alive after
+        // `keepalive` seconds. Without them a few hundred silent connections
+        // from anywhere on the network stopped the server accepting until a
+        // restart. Neither covers a running handler or a live stream, which
+        // has left the worker by then.
+        .workers = .{ .count = 1, .min_conn = 4, .max_conn = 512 },
+        .timeout = .{ .request = 15, .keepalive = 75 },
         .thread_pool = .{ .count = 8 },
         // A configuration restore is the one large body: a backup lists every
         // playlist entry. Everything else is a few hundred bytes.

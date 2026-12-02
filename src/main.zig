@@ -30,6 +30,7 @@ pub fn main(init: std.process.Init) !void {
     // Before any thread exists, so every thread inherits the blocked mask and
     // only the dedicated signal thread receives SIGINT/SIGTERM.
     try http.installSignalHandling(init.io);
+    raiseFileLimit();
 
     var app = try http.App.init(allocator, init.io, &settings);
     var app_live = true;
@@ -93,4 +94,19 @@ test {
     _ = @import("metrics.zig");
     _ = @import("playlists.zig");
     _ = @import("psi.zig");
+}
+
+/// systemd and many shells start services with a soft limit of 1024 open
+/// files. The HTTP server alone may hold 512 connections, and each HTTPS
+/// viewer takes two more descriptors, so lift the soft limit to the hard one
+/// (as Go and most servers do) rather than fail with EMFILE under load.
+fn raiseFileLimit() void {
+    const linux = std.os.linux;
+    var limit: linux.rlimit = undefined;
+    if (linux.errno(linux.getrlimit(.NOFILE, &limit)) != .SUCCESS) return;
+    if (limit.cur >= limit.max) return;
+    const before = limit.cur;
+    limit.cur = limit.max;
+    if (linux.errno(linux.setrlimit(.NOFILE, &limit)) != .SUCCESS) return;
+    log.debug("raised the open-file limit from {d} to {d}", .{ before, limit.cur });
 }

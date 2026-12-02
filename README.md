@@ -121,6 +121,7 @@ common ones:
 DVBZIG_PORT=6565            # web console, Plex and stream port
 DVBZIG_DATA_PATH=./data     # where the database is kept on the host
 DVBZIG_TRUSTED_NETWORKS=    # who may use Plex/streams; blank = private ranges
+DVBZIG_ALLOWED_HOSTS=       # a host name of your own, e.g. tv.example.com; blank = local names only
 TZ=Europe/London            # time zone for the daily guide refresh
 ```
 
@@ -136,6 +137,10 @@ in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 - Plex and media players can't sign in, so the HDHomeRun surface, playlists,
   guide export and live streams are open to `DVBZIG_TRUSTED_NETWORKS` only
   (by default, private and loopback addresses).
+- DVBZig only answers to its IP addresses and local names (`.local`, `.lan`,
+  a bare host name), so a website can't point its own domain at your server
+  and use your browser to reach it. Add any other name you use to
+  `DVBZIG_ALLOWED_HOSTS`.
 - **Don't forward DVBZig's port to the internet.** Use a VPN to reach it from
   outside. If you put the console behind a reverse proxy, read
   [the proxy section of the install guide](docs/INSTALL.md#reaching-the-console-from-outside-your-home)

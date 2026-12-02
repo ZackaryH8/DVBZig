@@ -12,6 +12,9 @@ pub const Settings = struct {
     /// `db.seedInstanceName` decides whether it is applied.
     instance_name: ?[]u8,
     trusted_networks: []u8,
+    /// Extra names the server answers to besides addresses and local names
+    /// (see http/host_check.zig): `tv.example.com`, `.example.com` or `*`.
+    allowed_hosts: []u8,
     http_port: u16,
     /// The address the HTTP listener binds, as the operator wrote it, and
     /// parsed with `http_port`. `0.0.0.0` (every IPv4 interface) by default.
@@ -46,6 +49,7 @@ pub const Settings = struct {
     pub fn deinit(self: Settings, allocator: std.mem.Allocator) void {
         if (self.instance_name) |value| allocator.free(value);
         allocator.free(self.trusted_networks);
+        allocator.free(self.allowed_hosts);
         allocator.free(self.bind_host);
         allocator.free(self.data_dir);
         if (self.tls_cert) |value| allocator.free(value);
@@ -148,6 +152,8 @@ pub fn load(allocator: std.mem.Allocator, environment: *const std.process.Enviro
     errdefer if (instance_name) |value| allocator.free(value);
     const trusted_networks = try allocator.dupe(u8, trusted_text);
     errdefer allocator.free(trusted_networks);
+    const allowed_hosts = try allocator.dupe(u8, nonEmpty(environment.get("DVBZIG_ALLOWED_HOSTS")) orelse "");
+    errdefer allocator.free(allowed_hosts);
     const bind_host = try allocator.dupe(u8, bind_text);
     errdefer allocator.free(bind_host);
     const data_dir = try readEnvOrDefault(allocator, environment, "DVBZIG_DATA_DIR", default_data_dir);
@@ -165,6 +171,7 @@ pub fn load(allocator: std.mem.Allocator, environment: *const std.process.Enviro
     return .{
         .instance_name = instance_name,
         .trusted_networks = trusted_networks,
+        .allowed_hosts = allowed_hosts,
         .http_port = http_port,
         .bind_host = bind_host,
         .bind_address = bind_address,

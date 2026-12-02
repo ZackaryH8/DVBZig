@@ -211,6 +211,7 @@ pub fn Blocking(comptime S: type, comptime WSH: type) type {
             const ip_address = address.toIOAddress();
             conn.address = ip_address;
             conn.handover = .unknown;
+            conn.proxy_line_allowed = true;
             conn.stream = .{ .socket = .{ .handle = socket, .address = ip_address } };
 
             var is_keepalive = false;
@@ -739,6 +740,7 @@ pub fn NonBlocking(comptime S: type, comptime WSH: type) type {
                 http_conn.handover = .unknown;
                 http_conn._io_mode = .nonblocking;
                 http_conn.address = ip_address;
+                http_conn.proxy_line_allowed = true;
                 http_conn.socket_flags = socket_flags;
                 http_conn.stream = .{ .socket = .{ .handle = socket, .address = ip_address } };
                 http_conn.timeout = now + self.timeout_request;
@@ -1629,6 +1631,11 @@ pub const HTTPConn = struct {
 
     // number of requests made on this connection (within a keepalive session)
     request_count: u64,
+
+    // DVBZig: true from accept until the connection's first bytes have been
+    // looked at. A PROXY line is honoured only while this is set, so nothing
+    // relayed after the HTTPS front end's own line can name an address.
+    proxy_line_allowed: bool = false,
 
     stream: Io.net.Stream,
     address: Io.net.IpAddress,

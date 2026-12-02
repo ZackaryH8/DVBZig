@@ -75,6 +75,12 @@ fn loadOpenSsl() bool {
 
 var active_port: std.atomic.Value(u16) = .init(0);
 
+/// HTTPS connections being served at once. Each holds a thread and a
+/// connection to the HTTP server, so beyond this a new one is closed at once
+/// rather than letting a flood of idle connections exhaust either.
+const max_sessions = 128;
+var open_sessions: std.atomic.Value(u32) = .init(0);
+
 /// The HTTPS port, or 0 when HTTPS is not running.
 pub fn port() u16 {
     return active_port.load(.acquire);
@@ -246,7 +252,13 @@ fn acceptLoop(front: *Front) void {
         const rc = linux.accept4(front.listener, @ptrCast(&client), &client_len, linux.SOCK.CLOEXEC);
         if (linux.errno(rc) != .SUCCESS) continue;
         const fd: i32 = @intCast(rc);
+        if (open_sessions.fetchAdd(1, .acq_rel) >= max_sessions) {
+            _ = open_sessions.fetchSub(1, .acq_rel);
+            _ = linux.close(fd);
+            continue;
+        }
         const thread = std.Thread.spawn(.{}, session, .{ front, fd, client }) catch {
+            _ = open_sessions.fetchSub(1, .acq_rel);
             _ = linux.close(fd);
             continue;
         };
@@ -277,6 +289,7 @@ fn setTimeout(fd: i32, seconds: i64) void {
 /// One HTTPS connection: TLS handshake, then relay to the HTTP server.
 fn session(front: *Front, fd: i32, client: linux.sockaddr.storage) void {
     thread_name.set("tls-conn", .{});
+    defer _ = open_sessions.fetchSub(1, .acq_rel);
     defer _ = linux.close(fd);
     const ctx = front.ctx.load(.acquire) orelse return;
     const ssl = api.SSL_new(ctx) orelse return;
@@ -411,18 +424,42 @@ fn ensureCertificates(allocator: std.mem.Allocator, io: std.Io, dir: []const u8)
 
     const ca_key = path(arena, dir, "ca.key");
     const ca_crt = path(arena, dir, "ca.crt");
+    const ca_constraints_file = path(arena, dir, "ca.constraints");
+    const constraints = try nameConstraints(arena, host);
+    var new_authority = false;
+    if (exists(io, ca_key) and exists(io, ca_crt)) {
+        // An authority made before it was restricted (or for another host
+        // name) can vouch for any website to every device that trusts it.
+        // Its key is destroyed, which leaves the copies people installed
+        // harmless; they trust the new one instead.
+        const recorded = cwd.readFileAlloc(io, ca_constraints_file, arena, .limited(4096)) catch "";
+        if (!std.mem.eql(u8, recorded, constraints)) {
+            log.warn("replacing DVBZig's certificate authority with one that can only vouch for this machine's local names and addresses; " ++
+                "devices that trusted the old one must trust the new one (download it from /tls/dvbzig-ca.crt). The old one's key has been destroyed, so it can no longer be misused.", .{});
+            destroyKey(io, ca_key);
+            cwd.deleteFile(io, ca_crt) catch {};
+        }
+    }
     if (!exists(io, ca_key) or !exists(io, ca_crt)) {
         log.info("creating DVBZig's own certificate authority in {s}", .{dir});
         const subject = try std.fmt.allocPrint(arena, "/CN=DVBZig on {s}/O=DVBZig", .{host});
+        // Created owner-only, so the key is never readable by others even
+        // for the moment before openssl finishes.
+        cwd.deleteFile(io, ca_key) catch {};
+        const created = std.os.linux.open(try arena.dupeZ(u8, ca_key), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o600);
+        if (std.os.linux.errno(created) == .SUCCESS) _ = std.os.linux.close(@intCast(created));
         try openssl(allocator, io, &.{
-            "openssl",                               "req",     "-x509",                             "-new",
-            "-newkey",                               "ec",      "-pkeyopt",                          "ec_paramgen_curve:P-256",
-            "-nodes",                                "-keyout", ca_key,                              "-out",
-            ca_crt,                                  "-days",   "3650",                              "-subj",
-            subject,                                 "-addext", "basicConstraints=critical,CA:TRUE", "-addext",
-            "keyUsage=critical,keyCertSign,cRLSign",
+            "openssl",                                         "req",     "-x509",  "-new",
+            "-newkey",                                         "ec",      "-pkeyopt", "ec_paramgen_curve:P-256",
+            "-nodes",                                          "-keyout", ca_key,   "-out",
+            ca_crt,                                            "-days",   "3650",   "-subj",
+            subject,                                           "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+            "-addext",                                         "keyUsage=critical,keyCertSign,cRLSign",
+            "-addext",                                         constraints,
         });
         _ = std.os.linux.chmod(try arena.dupeZ(u8, ca_key), 0o600);
+        try cwd.writeFile(io, .{ .sub_path = ca_constraints_file, .data = constraints });
+        new_authority = true;
     }
 
     const server_key = path(arena, dir, "server.key");
@@ -430,7 +467,7 @@ fn ensureCertificates(allocator: std.mem.Allocator, io: std.Io, dir: []const u8)
     const chain = path(arena, dir, "server-chain.pem");
     const names_file = path(arena, dir, "server.names");
     const previous = cwd.readFileAlloc(io, names_file, arena, .limited(4096)) catch "";
-    const fresh = exists(io, server_key) and exists(io, chain) and std.mem.eql(u8, previous, names) and !expiresSoon(allocator, io, server_crt);
+    const fresh = !new_authority and exists(io, server_key) and exists(io, chain) and std.mem.eql(u8, previous, names) and !expiresSoon(allocator, io, server_crt);
     if (fresh) return;
 
     log.info("issuing the HTTPS certificate for {s}", .{names});
@@ -455,6 +492,53 @@ fn ensureCertificates(allocator: std.mem.Allocator, io: std.Io, dir: []const u8)
     try cwd.writeFile(io, .{ .sub_path = names_file, .data = names });
     cwd.deleteFile(io, csr) catch {};
     cwd.deleteFile(io, ext) catch {};
+}
+
+/// The names and addresses DVBZig's authority may vouch for: this machine's
+/// name and the local-only name suffixes, and the private, loopback,
+/// link-local and carrier-grade NAT (Tailscale) ranges. A browser refuses any
+/// certificate it signs for a public name, such as a bank's.
+fn nameConstraints(arena: std.mem.Allocator, host: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, "nameConstraints=critical");
+    try out.print(arena, ",permitted;DNS:{s}", .{host});
+    for ([_][]const u8{ "localhost", "local", "lan", "home", "internal", "home.arpa" }) |suffix| {
+        if (!std.ascii.eqlIgnoreCase(suffix, host)) try out.print(arena, ",permitted;DNS:{s}", .{suffix});
+    }
+    for (permitted_ip4) |range| try out.print(arena, ",permitted;IP:{d}.{d}.{d}.{d}/{d}.{d}.{d}.{d}", .{
+        range.network[0], range.network[1], range.network[2], range.network[3],
+        range.mask[0],    range.mask[1],    range.mask[2],    range.mask[3],
+    });
+    try out.appendSlice(arena, ",permitted;IP:::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff,permitted;IP:fc00::/fe00::,permitted;IP:fe80::/ffc0::");
+    return out.items;
+}
+
+const Ip4Range = struct { network: [4]u8, mask: [4]u8 };
+const permitted_ip4 = [_]Ip4Range{
+    .{ .network = .{ 127, 0, 0, 0 }, .mask = .{ 255, 0, 0, 0 } },
+    .{ .network = .{ 10, 0, 0, 0 }, .mask = .{ 255, 0, 0, 0 } },
+    .{ .network = .{ 172, 16, 0, 0 }, .mask = .{ 255, 240, 0, 0 } },
+    .{ .network = .{ 192, 168, 0, 0 }, .mask = .{ 255, 255, 0, 0 } },
+    .{ .network = .{ 169, 254, 0, 0 }, .mask = .{ 255, 255, 0, 0 } },
+    .{ .network = .{ 100, 64, 0, 0 }, .mask = .{ 255, 192, 0, 0 } },
+};
+
+fn permittedIp4(address: [4]u8) bool {
+    for (permitted_ip4) |range| {
+        var inside = true;
+        for (address, range.network, range.mask) |byte, network, mask| inside = inside and byte & mask == network;
+        if (inside) return true;
+    }
+    return false;
+}
+
+/// Overwrite a private key before removing it, so it cannot be recovered
+/// from the data folder or a copy of it taken later.
+fn destroyKey(io: std.Io, key_path: []const u8) void {
+    const cwd = std.Io.Dir.cwd();
+    const zeros: [4096]u8 = @splat(0);
+    cwd.writeFile(io, .{ .sub_path = key_path, .data = &zeros }) catch {};
+    cwd.deleteFile(io, key_path) catch {};
 }
 
 fn exists(io: std.Io, path: []const u8) bool {
@@ -507,6 +591,9 @@ fn subjectNames(arena: std.mem.Allocator, host: []const u8) ![]const u8 {
         while (node) |entry| : (node = entry.next) {
             const local = entry.address orelse continue;
             if (local.family != linux.AF.INET or local.address[0] == 127) continue;
+            // The authority may only vouch for local addresses; a public one
+            // would make browsers refuse the whole certificate.
+            if (!permittedIp4(local.address)) continue;
             var duplicate = false;
             for (seen[0..count]) |s| duplicate = duplicate or std.mem.eql(u8, &s, &local.address);
             if (duplicate or count == seen.len) continue;
@@ -523,4 +610,18 @@ fn subjectNames(arena: std.mem.Allocator, host: []const u8) ![]const u8 {
         for (seen[0..count]) |a| try names.print(arena, ",IP:{d}.{d}.{d}.{d}", .{ a[0], a[1], a[2], a[3] });
     }
     return names.items;
+}
+
+test "the authority is limited to local names and addresses" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const text = try nameConstraints(arena_state.allocator(), "media-server");
+    try std.testing.expect(std.mem.startsWith(u8, text, "nameConstraints=critical,permitted;DNS:media-server,"));
+    try std.testing.expect(std.mem.indexOf(u8, text, "permitted;IP:192.168.0.0/255.255.0.0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "permitted;IP:172.16.0.0/255.240.0.0") != null);
+    try std.testing.expect(permittedIp4(.{ 192, 168, 1, 20 }));
+    try std.testing.expect(permittedIp4(.{ 172, 31, 255, 1 }));
+    try std.testing.expect(permittedIp4(.{ 100, 101, 2, 3 }));
+    try std.testing.expect(!permittedIp4(.{ 172, 32, 0, 1 }));
+    try std.testing.expect(!permittedIp4(.{ 8, 8, 8, 8 }));
 }

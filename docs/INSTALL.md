@@ -205,8 +205,15 @@ and add it as a trusted root (Windows: double-click it, **Install
 Certificate → Local Machine → Trusted Root Certification Authorities**;
 macOS: open it in Keychain Access and set it to **Always Trust**; Android:
 **Settings → Security → Encryption & credentials → Install a certificate →
-CA certificate**). It can only vouch for certificates DVBZig issues itself,
-and its private key never leaves the server.
+CA certificate**). It's restricted to this machine's own names and to
+private, link-local and Tailscale addresses, so browsers refuse anything it
+signs for a real website, even if its key were stolen. Its private key never
+leaves the server.
+
+Older versions of DVBZig made an unrestricted authority. A newer version
+replaces it on its first start and destroys the old key, so a copy already
+installed on a device can no longer be misused. Install the new one the same
+way; you can delete the old "DVBZig on …" entry from each device.
 
 The certificate names the server's host name (and `<host name>.local`) and
 every address it has, and DVBZig renews it on its own. If you change the
@@ -368,7 +375,9 @@ server {
 }
 ```
 
-Then set `DVBZIG_COOKIE_SECURE=1`. DVBZig doesn't read `X-Forwarded-For`, so
+Then set `DVBZIG_COOKIE_SECURE=1` and `DVBZIG_ALLOWED_HOSTS=tv.example.com`
+(the proxy's public name; without it DVBZig refuses sign-ins made through
+the proxy). DVBZig doesn't read `X-Forwarded-For`, so
 every sign-in through the proxy appears to come from the proxy's address.
 Ten failed attempts within 15 minutes, from anyone, lock out sign-ins through
 the proxy for five minutes.

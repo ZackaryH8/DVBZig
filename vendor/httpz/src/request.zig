@@ -759,19 +759,31 @@ pub const State = struct {
 
         // DVBZig: its built-in HTTPS front end connects over loopback and
         // starts each connection with a PROXY protocol v1 line carrying the
-        // real client address. Accepted only as the first bytes of a
-        // loopback connection, so a remote client cannot claim an address.
-        if (self.method == null and conn.request_count <= 1 and isLoopback(conn.address) and len >= 6 and std.mem.startsWith(u8, buf[0..len], "PROXY ")) {
-            const end = std.mem.indexOf(u8, buf[0..len], "\r\n") orelse {
-                if (len >= 108) return error.InvalidProxyHeader;
+        // real client address. Accepted only as the very first bytes of a
+        // loopback connection, and only once: the front end writes its line
+        // before relaying anything, so whatever follows -- including a
+        // client's own "PROXY ..." line, which may arrive in a later read --
+        // is ordinary HTTP and cannot claim an address.
+        if (conn.proxy_line_allowed) {
+            const prefix = "PROXY ";
+            const seen = buf[0..@min(len, prefix.len)];
+            if (!isLoopback(conn.address) or !std.mem.eql(u8, seen, prefix[0..seen.len])) {
+                conn.proxy_line_allowed = false;
+            } else if (len < prefix.len) {
                 return false;
-            };
-            if (parseProxyLine(buf[0..end])) |address| conn.address = address;
-            const rest = len - (end + 2);
-            std.mem.copyForwards(u8, buf[0..rest], buf[end + 2 .. len]);
-            len = rest;
-            self.len = len;
-            if (len == 0) return false;
+            } else {
+                const end = std.mem.indexOf(u8, buf[0..len], "\r\n") orelse {
+                    if (len >= 108) return error.InvalidProxyHeader;
+                    return false;
+                };
+                conn.proxy_line_allowed = false;
+                if (parseProxyLine(buf[0..end])) |address| conn.address = address;
+                const rest = len - (end + 2);
+                std.mem.copyForwards(u8, buf[0..rest], buf[end + 2 .. len]);
+                len = rest;
+                self.len = len;
+                if (len == 0) return false;
+            }
         }
 
         // When https://github.com/ziglang/zig/issues/8220 lands, we can probably
@@ -2345,4 +2357,59 @@ fn buildRequest(header: []const []const u8, body: []const []const u8) []const u8
     }
 
     return aw.written();
+}
+
+// DVBZig: the PROXY line from the built-in HTTPS front end.
+test "request: a PROXY line is honoured only as a loopback connection's first bytes" {
+    {
+        // The front end's line arrives on its own; the client's spoofed line
+        // follows in a later read and must not replace the address.
+        var ctx = t.Context.init(.{});
+        defer ctx.deinit();
+        ctx.conn.proxy_line_allowed = true;
+        var reader = ctx.stream.reader(t.io, &.{});
+        const r = &reader.interface;
+        ctx.write("PROXY TCP4 192.168.1.5 127.0.0.1 5555 6443\r\n");
+        try t.expectEqual(false, try ctx.conn.req_state.parse(ctx.conn, r));
+        try std.testing.expectEqualSlices(u8, &.{ 192, 168, 1, 5 }, &ctx.conn.address.ip4.bytes);
+        ctx.write("PROXY TCP4 10.9.9.9 127.0.0.1 5555 6443\r\nGET / HTTP/1.1\r\n\r\n");
+        try t.expectError(error.InvalidRequestTarget, ctx.conn.req_state.parse(ctx.conn, r));
+        try std.testing.expectEqualSlices(u8, &.{ 192, 168, 1, 5 }, &ctx.conn.address.ip4.bytes);
+    }
+    {
+        // A line split across reads is still recognised.
+        var ctx = t.Context.init(.{});
+        defer ctx.deinit();
+        ctx.conn.proxy_line_allowed = true;
+        var reader = ctx.stream.reader(t.io, &.{});
+        const r = &reader.interface;
+        ctx.write("PRO");
+        try t.expectEqual(false, try ctx.conn.req_state.parse(ctx.conn, r));
+        ctx.write("XY TCP4 192.168.1.6 127.0.0.1 5555 6443\r\nGET / HTTP/1.1\r\n\r\n");
+        try t.expectEqual(true, try ctx.conn.req_state.parse(ctx.conn, r));
+        try std.testing.expectEqualSlices(u8, &.{ 192, 168, 1, 6 }, &ctx.conn.address.ip4.bytes);
+    }
+    {
+        // Ordinary first bytes close the window for the rest of the connection.
+        var ctx = t.Context.init(.{});
+        defer ctx.deinit();
+        ctx.conn.proxy_line_allowed = true;
+        var reader = ctx.stream.reader(t.io, &.{});
+        const r = &reader.interface;
+        ctx.write("GET / HTTP/1.1\r\n\r\n");
+        try t.expectEqual(true, try ctx.conn.req_state.parse(ctx.conn, r));
+        try t.expectEqual(false, ctx.conn.proxy_line_allowed);
+    }
+    {
+        // Not from loopback: never.
+        var ctx = t.Context.init(.{});
+        defer ctx.deinit();
+        ctx.conn.proxy_line_allowed = true;
+        ctx.conn.address = .{ .ip4 = .{ .bytes = .{ 192, 168, 1, 9 }, .port = 0 } };
+        var reader = ctx.stream.reader(t.io, &.{});
+        const r = &reader.interface;
+        ctx.write("PROXY TCP4 127.0.0.1 127.0.0.1 5555 6443\r\nGET / HTTP/1.1\r\n\r\n");
+        try t.expectError(error.InvalidRequestTarget, ctx.conn.req_state.parse(ctx.conn, r));
+        try std.testing.expectEqualSlices(u8, &.{ 192, 168, 1, 9 }, &ctx.conn.address.ip4.bytes);
+    }
 }

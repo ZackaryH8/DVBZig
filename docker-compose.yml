@@ -51,6 +51,7 @@ services:
       # Empty means "use the built-in default": every private and loopback
       # range, which covers a Plex container on a Docker bridge and 10.x LANs.
       DVBZIG_TRUSTED_NETWORKS: "${DVBZIG_TRUSTED_NETWORKS:-}"
+      DVBZIG_ALLOWED_HOSTS: "${DVBZIG_ALLOWED_HOSTS:-}"
       DVBZIG_TUNER_LINGER_SECONDS: "${DVBZIG_TUNER_LINGER_SECONDS:-30}"
       DVBZIG_FAST_START_SECONDS: "${DVBZIG_FAST_START_SECONDS:-5}"
       DVBZIG_INSTANCE_NAME: "${DVBZIG_INSTANCE_NAME:-}"

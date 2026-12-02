@@ -9,9 +9,11 @@ export default defineConfig({
     // Keep browser calls relative in every environment. Vite forwards them to
     // a locally running DVBZig instance during frontend development.
     proxy: {
+      // The browser's own Host is kept, so it matches the Origin header
+      // DVBZig checks on every sign-in and change (see http/app.zig).
       '/api': {
         target: backendTarget,
-        changeOrigin: true
+        changeOrigin: false
       },
       '/healthz': {
         target: backendTarget,

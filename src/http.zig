@@ -16,6 +16,7 @@ test {
     _ = @import("http/compression.zig");
     _ = @import("http/middleware.zig");
     _ = @import("http/trusted_network.zig");
+    _ = @import("http/host_check.zig");
     _ = @import("http/stream_session.zig");
     _ = @import("http/json.zig");
     _ = @import("http/routes.zig");
