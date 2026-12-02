@@ -14,6 +14,7 @@
   import { navigate, route } from './lib/router.svelte';
   import { catalogue, config, live, startLive, stopLive } from './lib/stores/data.svelte';
   import { loadSession, session } from './lib/stores/session.svelte';
+  import { startUpdateChecks, stopUpdateChecks } from './lib/stores/updates.svelte';
   import './lib/stores/theme.svelte';
 
   let menuOpen = $state(false);
@@ -28,9 +29,12 @@
     if (signedIn && !started) {
       started = true;
       void startLive();
+      // Only administrators can act on a new release.
+      if (session.user?.role === 'admin') startUpdateChecks();
     } else if (!signedIn && started) {
       started = false;
       stopLive();
+      stopUpdateChecks();
     }
   });
 

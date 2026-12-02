@@ -3,6 +3,7 @@
   import { href, route, type Section } from '../router.svelte';
   import { live, config } from '../stores/data.svelte';
   import { session, signOut } from '../stores/session.svelte';
+  import { newerReleases, updates } from '../stores/updates.svelte';
   import { setTheme, theme, type ThemeChoice } from '../stores/theme.svelte';
 
   let { open = $bindable(false), issueCount = 0 }: { open?: boolean; issueCount?: number } = $props();
@@ -16,6 +17,7 @@
   ];
 
   const watching = $derived(live.streams.length);
+  const update = $derived(session.user?.role === 'admin' && updates.enabled ? newerReleases(live.metrics?.process.version)[0] : undefined);
   const tunersInUse = $derived(live.operations?.frontends.filter((item) => item.state === 'serving' || item.state === 'scanning').length ?? 0);
   const tunerTotal = $derived(live.operations?.frontends.filter((item) => item.present).length ?? 0);
   const themes: { value: ThemeChoice; label: string; icon: IconName }[] = [
@@ -46,6 +48,9 @@
   </nav>
 
   <div class="foot">
+    {#if update}
+      <a class="update" href={href('settings/updates')} onclick={() => (open = false)}><Icon name="download" size={16} /><span class="grow">Update available<small>DVBZig {update.version}</small></span></a>
+    {/if}
     {#if session.user?.role === 'admin' && watching > 0}
       <a class="watching" href={href('home')}><span class="pulse"></span>{watching} watching now</a>
     {/if}
@@ -150,6 +155,23 @@
     color: var(--accent-text);
     font-size: 0.86rem;
     font-weight: 600;
+  }
+  .update {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius);
+    background: var(--success-soft);
+    color: var(--success);
+    font-size: 0.86rem;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .update small {
+    display: block;
+    font-weight: 500;
+    opacity: 0.85;
   }
   .pulse {
     width: 8px;

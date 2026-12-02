@@ -191,6 +191,14 @@ itself, so the setting applies to all of them. It does not help the first
 channel on a multiplex that isn't tuned yet, which has no history. Each tuned
 multiplex uses about 5 MB of memory per second set here.
 
+### `DVBZIG_INSTALL`
+
+How this copy of DVBZig was installed: `docker`, `systemd` or `other`. The
+console uses it to show the right update steps under Settings → Updates. You
+rarely need to set it: the Docker image sets `docker`, and a systemd service
+is recognised by itself. A container cannot update itself; Docker replaces
+the image.
+
 ### `DVBZIG_INSTANCE_NAME`
 
 Default: unset. The name Plex and the console show, applied only when a

@@ -252,6 +252,11 @@ made, set `DVBZIG_VERSION=edge`.
 The database is upgraded automatically on start. [Back it up](#backing-up-and-restoring)
 first if you want to be able to go back.
 
+Administrators see "Update available" in the console's sidebar when a newer
+release is out. **Settings → Updates** shows what changed and the commands for
+your kind of install. Your browser fetches the release list from GitHub;
+DVBZig itself never contacts it.
+
 ## Backing up and restoring
 
 ### Settings only, from the console

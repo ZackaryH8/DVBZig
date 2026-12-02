@@ -202,6 +202,7 @@ fn send(app: *App, res: *httpz.Response, include_runtime: bool) !void {
     try writer.writeAll(",\"trusted_networks\":");
     try render.writeString(writer, app.settings.trusted_networks);
     try writer.print(",\"cookie_secure\":{s},\"tuner_linger_seconds\":{d},\"fast_start_seconds\":{d}", .{ if (app.settings.cookie_secure) "true" else "false", app.mux_streams.lingerSeconds(), app.settings.fast_start_seconds });
+    try writer.print(",\"install\":\"{s}\"", .{app.settings.install.name()});
     try writer.writeAll("}}");
     reply.json(res, 200, writer.buffered());
 }

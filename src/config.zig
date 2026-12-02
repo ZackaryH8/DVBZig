@@ -40,6 +40,8 @@ pub const Settings = struct {
     /// wait for several segments (the Nvidia Shield) going sooner; less
     /// starts closer to live, which suits Plex Web's DASH player.
     fast_start_seconds: u32 = default_fast_start_seconds,
+    /// How this copy was installed, so the console can say how to update it.
+    install: Install = .other,
 
     pub fn deinit(self: Settings, allocator: std.mem.Allocator) void {
         if (self.instance_name) |value| allocator.free(value);
@@ -51,6 +53,33 @@ pub const Settings = struct {
         allocator.free(self.web_dir);
     }
 };
+
+/// A container cannot replace its own image, and a source install is
+/// rebuilt; the console shows the steps that fit.
+pub const Install = enum {
+    docker,
+    systemd,
+    other,
+
+    pub fn name(self: Install) []const u8 {
+        return @tagName(self);
+    }
+};
+
+/// `DVBZIG_INSTALL` wins (the image sets it); otherwise Docker's marker file,
+/// then the variable systemd gives every service it starts.
+pub fn detectInstall(environment: *const std.process.Environ.Map, dockerenv_exists: bool) Install {
+    if (nonEmpty(environment.get("DVBZIG_INSTALL"))) |value| {
+        if (std.meta.stringToEnum(Install, value)) |install| return install;
+    }
+    if (dockerenv_exists) return .docker;
+    if (nonEmpty(environment.get("INVOCATION_ID")) != null) return .systemd;
+    return .other;
+}
+
+fn dockerenvExists() bool {
+    return std.os.linux.errno(std.os.linux.faccessat(std.os.linux.AT.FDCWD, "/.dockerenv", std.os.linux.F_OK, 0)) == .SUCCESS;
+}
 
 /// Every private and loopback range. "Local-only" means not reachable from the
 /// internet, and a home LAN is any of these: 192.168/16 alone refused a Plex
@@ -147,7 +176,21 @@ pub fn load(allocator: std.mem.Allocator, environment: *const std.process.Enviro
         .cookie_secure = cookie_secure,
         .tuner_linger_seconds = tuner_linger_seconds,
         .fast_start_seconds = fast_start_seconds,
+        .install = detectInstall(environment, dockerenvExists()),
     };
+}
+
+test "the install method comes from DVBZIG_INSTALL, then Docker's marker, then systemd" {
+    var environment = std.process.Environ.Map.init(std.testing.allocator);
+    defer environment.deinit();
+    try std.testing.expectEqual(Install.other, detectInstall(&environment, false));
+    try std.testing.expectEqual(Install.docker, detectInstall(&environment, true));
+    try environment.put("INVOCATION_ID", "5d1c0f");
+    try std.testing.expectEqual(Install.systemd, detectInstall(&environment, false));
+    try environment.put("DVBZIG_INSTALL", "docker");
+    try std.testing.expectEqual(Install.docker, detectInstall(&environment, false));
+    try environment.put("DVBZIG_INSTALL", "nonsense");
+    try std.testing.expectEqual(Install.systemd, detectInstall(&environment, false));
 }
 
 /// Compose files turn an unset `${VAR}` into an empty string, so empty means

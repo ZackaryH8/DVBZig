@@ -50,7 +50,9 @@ COPY --from=web-build /web/dist /usr/share/dvbzig/web
 # Starts as root only to sort out ownership and tuner groups, then drops to an
 # ordinary user before DVBZig runs. `user:` still works and skips all of it.
 COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/dvbzig-entrypoint
+# DVBZIG_INSTALL tells the console to give Docker's update steps.
 ENV DVBZIG_DATA_DIR=/var/lib/dvbzig \
+    DVBZIG_INSTALL=docker \
     DVBZIG_WEB_DIR=/usr/share/dvbzig/web \
     DVBZIG_HTTP_PORT=6565 \
     TZ=Europe/London

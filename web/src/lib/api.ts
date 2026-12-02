@@ -36,7 +36,7 @@ export interface AppSettings {
   transmitter_site_two_key: string | null;
   updated_at: string;
   /** Deployment details, shown to administrators only (null for viewers). */
-  runtime: { http_port: number; data_dir: string; trusted_networks: string; cookie_secure: boolean; tuner_linger_seconds: number } | null;
+  runtime: { http_port: number; data_dir: string; trusted_networks: string; cookie_secure: boolean; tuner_linger_seconds: number; install?: 'docker' | 'systemd' | 'other' } | null;
 }
 
 export interface TransmitterSite {

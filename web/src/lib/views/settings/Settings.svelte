@@ -11,6 +11,7 @@
   import About from './About.svelte';
   import Logs from './Logs.svelte';
   import Backup from './Backup.svelte';
+  import Updates from './Updates.svelte';
 
   const sections: { id: SettingsSection; label: string; icon: IconName; admin: boolean }[] = [
     { id: 'general', label: 'General', icon: 'settings', admin: true },
@@ -21,6 +22,7 @@
     { id: 'backup', label: 'Backup & restore', icon: 'download', admin: true },
     { id: 'account', label: 'Your account', icon: 'user', admin: false },
     { id: 'logs', label: 'Logs', icon: 'list', admin: true },
+    { id: 'updates', label: 'Updates', icon: 'download', admin: true },
     { id: 'about', label: 'About', icon: 'info', admin: false },
   ];
   const available = $derived(sections.filter((section) => !section.admin || isAdmin()));
@@ -50,6 +52,7 @@
     {:else if current.id === 'backup'}<Backup />
     {:else if current.id === 'account'}<Account />
     {:else if current.id === 'logs'}<Logs />
+    {:else if current.id === 'updates'}<Updates />
     {:else}<About />{/if}
   </div>
 </div>
