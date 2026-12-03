@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -131,6 +132,7 @@ final class TvPlayer {
             @Override
             public void onPlayerError(PlaybackException error) {
                 started = false;
+                Log.e("DVBZig", "Playback error " + error.getErrorCodeName(), error);
                 listener.onState("error", describe(error));
             }
         });
@@ -236,6 +238,18 @@ final class TvPlayer {
         }
     }
 
+    /** The innermost cause, so a generic code such as FAILED_RUNTIME_CHECK says what failed. */
+    private static String cause(Throwable error) {
+        Throwable root = error.getCause();
+        if (root == null) return "";
+        while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+        String text = root.getClass().getSimpleName();
+        if (root.getMessage() != null) text += ": " + root.getMessage();
+        StackTraceElement[] trace = root.getStackTrace();
+        if (trace.length > 0) text += " (" + trace[0].getFileName() + ":" + trace[0].getLineNumber() + ")";
+        return "\n" + text;
+    }
+
     private static String describe(PlaybackException error) {
         switch (error.errorCode) {
             case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED:
@@ -258,7 +272,7 @@ final class TvPlayer {
             case PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED:
                 return "The broadcast stream was damaged. Check the signal.";
             default:
-                return "Playback stopped: " + error.getErrorCodeName();
+                return "Playback stopped: " + error.getErrorCodeName() + cause(error);
         }
     }
 }
