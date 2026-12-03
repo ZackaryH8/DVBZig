@@ -168,6 +168,13 @@ export class WasmBrowserPlayer implements HostPlayer {
 	/** Units were dropped ahead of `pending[0]`, a key: restart the decoder there. */
 	private restartAvc = false;
 	private lastAvcTime: number | null = null;
+	/**
+	 * How each H.264 picture is to be shown, by chunk timestamp: frames come
+	 * out in display order, and BBC HD switches between interlaced and
+	 * progressive (pic_struct 0) coding from one sequence to the next.
+	 */
+	private avcScans = new Map<number, { interlaced: boolean; topFirst: boolean }>();
+	private lastAvcScan = { interlaced: true, topFirst: true };
 	/** WebCodecs decoders for AAC and AC-3, one per audio track. */
 	private audioDecoders = new Map<number, AudioDecoderEntry>();
 
@@ -463,12 +470,15 @@ export class WasmBrowserPlayer implements HostPlayer {
 				const time = (frame.timestamp * 90) / 1000;
 				const frameTicks = this.lastAvcTime !== null ? Math.min(7200, Math.max(1800, time - this.lastAvcTime)) : 3600;
 				this.lastAvcTime = time;
+				const scan = this.avcScans.get(frame.timestamp) ?? this.lastAvcScan;
+				this.avcScans.delete(frame.timestamp);
+				this.lastAvcScan = scan;
 				stats.framesReceived += 1;
 				this.enqueue({
 					time,
 					frameTicks,
-					interlaced: message.interlaced,
-					topFirst: true,
+					interlaced: scan.interlaced,
+					topFirst: scan.topFirst,
 					upload: (renderer) => renderer.uploadFrame(frame, aspect),
 					release: () => frame.close(),
 				});
@@ -505,7 +515,11 @@ export class WasmBrowserPlayer implements HostPlayer {
 					avc.decoder.reset();
 					avc.decoder.configure({ codec: avc.codec, codedWidth: avc.width, codedHeight: avc.height });
 				}
-				avc.decoder.decode(new EncodedVideoChunk({ type: next.message.key ? 'key' : 'delta', timestamp: micros(next.time), data: next.message.data }));
+				const timestamp = micros(next.time);
+				// Second fields of PAFF pairs never come out on their own: bound the map.
+				if (this.avcScans.size > 64) this.avcScans.delete(this.avcScans.keys().next().value!);
+				this.avcScans.set(timestamp, { interlaced: next.message.interlaced, topFirst: next.message.topFirst });
+				avc.decoder.decode(new EncodedVideoChunk({ type: next.message.key ? 'key' : 'delta', timestamp, data: next.message.data }));
 			} catch {
 				this.waitingForKey = true;
 				this.pending = [];
@@ -518,6 +532,7 @@ export class WasmBrowserPlayer implements HostPlayer {
 		if (this.avc && this.avc.decoder.state !== 'closed') this.avc.decoder.close();
 		this.avc = null;
 		this.lastAvcTime = null;
+		this.avcScans.clear();
 		this.restartAvc = false;
 	}
 

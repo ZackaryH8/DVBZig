@@ -70,7 +70,9 @@ export interface H264Message {
 	codec: string;
 	width: number;
 	height: number;
+	/** Shown as fields (pic_struct, else the SPS); false for progressive frames. */
 	interlaced: boolean;
+	topFirst: boolean;
 	sarNum: number;
 	sarDen: number;
 }

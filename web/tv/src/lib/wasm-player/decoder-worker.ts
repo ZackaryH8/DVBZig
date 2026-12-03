@@ -71,11 +71,12 @@ const imports = {
 			const bytes = new Uint8Array(decoder!.memory.buffer, rgba, width * height * 4).slice();
 			post({ type: 'subtitle', generation, rgba: bytes.buffer, x, y, width, height, displayWidth, displayHeight, pts, timeout }, [bytes.buffer]);
 		},
-		dz_h264(data: number, len: number, pts: number, dts: number, key: number, profile: number, constraints: number, level: number, width: number, height: number, interlaced: number, sarNum: number, sarDen: number) {
+		dz_h264(data: number, len: number, pts: number, dts: number, key: number, profile: number, constraints: number, level: number, width: number, height: number, scan: number, sarNum: number, sarDen: number) {
 			const bytes = new Uint8Array(decoder!.memory.buffer, data, len).slice();
 			const hex = (v: number) => v.toString(16).padStart(2, '0');
 			post(
-				{ type: 'h264', generation, data: bytes.buffer, pts, dts, key: key !== 0, codec: `avc1.${hex(profile)}${hex(constraints)}${hex(level)}`, width, height, interlaced: interlaced !== 0, sarNum, sarDen },
+				{ type: 'h264', generation, data: bytes.buffer, pts, dts, key: key !== 0, codec: `avc1.${hex(profile)}${hex(constraints)}${hex(level)}`, width, height, interlaced: scan !== 0,
+					topFirst: scan !== 2, sarNum, sarDen },
 				[bytes.buffer],
 			);
 		},

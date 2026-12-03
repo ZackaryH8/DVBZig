@@ -27,6 +27,8 @@ const State = struct {
     max_fade: u8 = 0,
     ac3_frames: u32 = 0,
     units: u32 = 0,
+    /// Units shown progressive, top field first, bottom field first.
+    scans: [3]u32 = .{ 0, 0, 0 },
     keys: u32 = 0,
     first_key: i64 = -1,
     aac_frames: u32 = 0,
@@ -77,6 +79,7 @@ fn onH264(ctx: *anyopaque, u: *const player.h264.Unit) void {
     if (u.key and s.first_key < 0) s.first_key = s.units;
     if (u.key) s.keys += 1;
     s.units += 1;
+    s.scans[@intFromEnum(u.scan)] += 1;
     s.sps = u.sps.*;
     write(s, s.avc, u.data);
 }
@@ -168,7 +171,7 @@ pub fn main(init: std.process.Init) !void {
 
     std.debug.print("video: {d} frames {d}x{d}, first pts {d:.0}, corrupt slices {d}\n", .{ state.frames, state.width, state.height, state.first_pts, p.video.corrupt_slices });
     std.debug.print("audio: {d} frames x{d} ch, first pts {d:.0}, errors {d}\n", .{ state.audio_frames, state.channels, state.first_audio_pts, p.main_audio.mpa.errors });
-    if (state.sps) |sps| std.debug.print("h264: {d} units, {d} keys (first at unit {d}), profile {d} level {d}, {d}x{d}, interlaced {}, SAR {d}:{d}\n", .{ state.units, state.keys, state.first_key, sps.profile, sps.level, sps.width, sps.height, sps.interlaced, sps.sar_num, sps.sar_den });
+    if (state.sps) |sps| std.debug.print("h264: {d} units, {d} keys (first at unit {d}), profile {d} level {d}, {d}x{d}, interlaced {}, SAR {d}:{d}, pic_struct {}; shown progressive {d}, top first {d}, bottom first {d}\n", .{ state.units, state.keys, state.first_key, sps.profile, sps.level, sps.width, sps.height, sps.interlaced, sps.sar_num, sps.sar_den, sps.pic_struct_present, state.scans[0], state.scans[1], state.scans[2] });
     if (state.aac_config) |c| std.debug.print("aac: {d} frames, object type {d}, {d} Hz (core {d}), {d} ch, config {x}\n", .{ state.aac_frames, c.object_type, c.sample_rate, c.core_rate, c.channels, c.bytes() });
     std.debug.print("audio description: {d} frames, strongest fade 0x{x}; subtitles: {d} shown, {d} cleared; ac3 frames {d}\n", .{ state.ad_frames, state.max_fade, state.subtitles, state.subtitle_clears, state.ac3_frames });
     std.debug.print("ts: {d} packets, {d} continuity errors; decode took {d} ms\n", .{ p.demux.packets, p.demux.continuity_errors, elapsed });
