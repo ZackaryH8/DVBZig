@@ -56,6 +56,8 @@ pub const Frontend = struct {
     /// Which physical tuner this is, whatever number Linux gave it today.
     key: Text = .{},
     mode: tuner_policy.Mode = .shared,
+    /// The operator's restriction; `frontendSupports` honours it.
+    systems: tuner_policy.Systems = .all,
 };
 
 pub const UsbDevice = struct {
@@ -338,6 +340,7 @@ fn inspect(io: std.Io, item: Located, now_ms: ?i64) ?Frontend {
     frontend.usb = item.usb;
     frontend.key = item.key;
     frontend.mode = mode;
+    frontend.systems = tuner_policy.systemsOf(io, item.key.slice());
     frontend.has_demux = nodeExists(io, item.adapter_index, item.frontend_index, "demux");
     frontend.has_dvr = nodeExists(io, item.adapter_index, item.frontend_index, "dvr");
     frontend.has_ca = nodeExists(io, item.adapter_index, item.frontend_index, "ca");
@@ -394,6 +397,12 @@ pub fn openFrontendForUse(io: std.Io, adapter_index: u8, frontend_index: u8) !vo
 }
 
 pub fn frontendSupports(frontend: Frontend, delivery_system: u8) bool {
+    if (!frontend.systems.allows(delivery_system)) return false;
+    return hardwareSupports(frontend, delivery_system);
+}
+
+/// What the hardware can receive, ignoring the operator's restriction.
+pub fn hardwareSupports(frontend: Frontend, delivery_system: u8) bool {
     // Older DVBv3 drivers do not enumerate delivery systems; their OFDM
     // frontend type still proves DVB-T support.
     if (frontend.delivery_system_count == 0) return delivery_system == uapi.sys_dvbt and frontend.legacy_type == 2;

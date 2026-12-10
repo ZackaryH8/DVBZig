@@ -20,10 +20,11 @@ pub const ScanTarget = struct {
     stream_id: ?u32 = null,
 };
 
-/// A setup may combine two transmitter or relay sites. Each site contributes
-/// at most six national multiplexes, so this fixed-size plan remains safe to
-/// pass between the HTTP worker and the scanner without heap ownership.
-pub const max_scan_targets = 12;
+/// A setup may combine two transmitter or relay sites, each contributing at
+/// most six national multiplexes, plus muxes the operator added by hand. The
+/// plan is fixed-size so it can pass between the HTTP worker and the scanner
+/// without heap ownership.
+pub const max_scan_targets = 32;
 
 pub const ScanPlan = struct {
     values: [max_scan_targets]ScanTarget = undefined,

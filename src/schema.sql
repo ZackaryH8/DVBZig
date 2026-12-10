@@ -131,6 +131,28 @@ CREATE TABLE IF NOT EXISTS tuner_modes (
   tuner_key TEXT PRIMARY KEY,
   mode TEXT NOT NULL CHECK(mode IN ('reserved', 'disabled'))
 );
+-- Tuners the operator has limited to one delivery system.
+CREATE TABLE IF NOT EXISTS tuner_systems (
+  tuner_key TEXT PRIMARY KEY,
+  systems TEXT NOT NULL CHECK(systems IN ('DVB-T', 'DVB-T2'))
+);
+-- Scan targets added by hand, on top of the selected transmitters' plan.
+CREATE TABLE IF NOT EXISTS manual_multiplexes (
+  id INTEGER PRIMARY KEY,
+  frequency_hz INTEGER NOT NULL,
+  bandwidth_hz INTEGER NOT NULL DEFAULT 8000000,
+  delivery_system TEXT NOT NULL CHECK(delivery_system IN ('DVB-T', 'DVB-T2')),
+  plp_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(frequency_hz, delivery_system)
+);
+-- Scan targets the operator switched off. A switched-off target is left out of
+-- the plan, so it is not scanned or tuned and its services are not published.
+CREATE TABLE IF NOT EXISTS disabled_scan_targets (
+  frequency_hz INTEGER NOT NULL,
+  delivery_system TEXT NOT NULL,
+  PRIMARY KEY(frequency_hz, delivery_system)
+);
 -- Which USB port each tuner serial number belongs to (src/dvb/tuner_ports.zig).
 CREATE TABLE IF NOT EXISTS tuner_ports (
   serial_key TEXT NOT NULL,

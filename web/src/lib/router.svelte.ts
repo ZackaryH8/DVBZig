@@ -3,7 +3,7 @@
 
 export type Section = 'home' | 'guide' | 'channels' | 'tuners' | 'settings' | 'setup';
 
-export const settingsSections = ['general', 'transmitter', 'guide', 'plex', 'users', 'backup', 'account', 'logs', 'updates', 'about'] as const;
+export const settingsSections = ['general', 'guide', 'plex', 'users', 'backup', 'account', 'logs', 'updates', 'about'] as const;
 export type SettingsSection = (typeof settingsSections)[number];
 
 function parse(): { section: Section; sub: string } {

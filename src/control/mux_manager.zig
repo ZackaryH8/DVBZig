@@ -68,6 +68,7 @@ pub const Manager = struct {
         /// Another program has the device open, so DVBZig cannot use it.
         in_use_elsewhere: bool,
         mode: dvb.TunerMode,
+        systems: dvb.TunerSystems = .all,
         /// The state of a reserved tuner's hold on its stream output.
         hold: dvb.dvr.Hold = .none,
         state: State,
@@ -709,6 +710,7 @@ fn makeSnapshot(id: Manager.FrontendId, frontend: tuner.Manager.FrontendSnapshot
         .frontend_index = id.frontend_index,
         .present = frontend.present,
         .mode = frontend.mode,
+        .systems = frontend.systems,
         .scan_eligible = frontend.present and frontend.mode != .disabled and frontend.terrestrial and frontend.has_demux and frontend.has_dvr,
         // Only while DVBZig is not using it itself: a lease that is serving
         // proves the other program let go before a re-check noticed.

@@ -10,6 +10,7 @@ const multiplexes = @import("v1/multiplexes.zig");
 const operations = @import("v1/operations.zig");
 const playlists = @import("v1/playlists.zig");
 const scans = @import("v1/scans.zig");
+const scan_targets = @import("v1/scan_targets.zig");
 const settings = @import("v1/settings.zig");
 const streams = @import("v1/streams.zig");
 const tuners = @import("v1/tuners.zig");
@@ -35,6 +36,7 @@ pub fn register(router: anytype) void {
     streams.register(router);
     metrics.register(router);
     scans.register(router);
+    scan_targets.register(router);
     logs.register(router);
 }
 
@@ -51,6 +53,7 @@ test {
     _ = operations;
     _ = playlists;
     _ = scans;
+    _ = scan_targets;
     _ = settings;
     _ = streams;
     _ = tuners;

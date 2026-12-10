@@ -244,6 +244,20 @@ export interface OperationalMux {
 }
 
 export type TunerMode = 'shared' | 'reserved' | 'disabled';
+export type TunerSystems = 'all' | 'DVB-T' | 'DVB-T2';
+
+/// One target of the scan plan: from a selected transmitter, or added by hand.
+export interface ScanTarget {
+  frequency_hz: number;
+  bandwidth_hz: number;
+  delivery_system: 'DVB-T' | 'DVB-T2';
+  label: string;
+  transmitter_site: string;
+  /** Set for a mux added by hand. */
+  manual_id: number | null;
+  plp_id: number | null;
+  enabled: boolean;
+}
 
 export interface OperationalFrontend {
   adapter_index: number;
@@ -253,6 +267,8 @@ export interface OperationalFrontend {
   /// Another program on the server holds this tuner.
   in_use_elsewhere: boolean;
   mode: TunerMode;
+  /// Delivery systems the operator allows this tuner to use.
+  systems?: TunerSystems;
   /// Whether a reserved tuner's stream output is held, or another program has it.
   hold: 'none' | 'held' | 'blocked';
   state: OperationalFrontendState;
@@ -544,6 +560,14 @@ export const api = {
   }),
   clearWarmPin: (adapterIndex: number, frontendIndex: number) => request<{ pins: TunerPin[] }>(`${V1}/tuners/${adapterIndex}/${frontendIndex}/warm-pin`, { method: 'DELETE' }),
   setTunerMode: (adapterIndex: number, frontendIndex: number, mode: TunerMode) => request<{ mode: TunerMode }>(`${V1}/tuners/${adapterIndex}/${frontendIndex}/mode`, { method: 'PUT', body: JSON.stringify({ mode }) }),
+  setTunerSystems: (adapterIndex: number, frontendIndex: number, systems: TunerSystems) => request<{ systems: TunerSystems }>(`${V1}/tuners/${adapterIndex}/${frontendIndex}/systems`, { method: 'PUT', body: JSON.stringify({ systems }) }),
+  scanTargets: () => request<{ targets: ScanTarget[] }>(`${V1}/scan-targets`),
+  setScanTargetEnabled: (frequencyHz: number, deliverySystem: string, enabled: boolean) =>
+    request<{ targets: ScanTarget[] }>(`${V1}/scan-targets/enabled`, { method: 'PUT', body: JSON.stringify({ frequency_hz: frequencyHz, delivery_system: deliverySystem, enabled }) }),
+  addManualMux: (input: { frequency_hz: number; bandwidth_hz: number; delivery_system: string; plp_id: number | null }) =>
+    request<{ targets: ScanTarget[] }>(`${V1}/manual-multiplexes`, { method: 'POST', body: JSON.stringify(input) }),
+  removeManualMux: (id: number) => request<{ targets: ScanTarget[] }>(`${V1}/manual-multiplexes/${id}`, { method: 'DELETE' }),
+  scanMux: (frequencyHz: number, deliverySystem: string) => request<ScanStatus>(`${V1}/scans`, { method: 'POST', body: JSON.stringify({ frequency_hz: frequencyHz, delivery_system: deliverySystem }) }),
   setTunerLinger: (seconds: number) => request<{ linger_seconds: number }>(`${V1}/tuner-linger`, { method: 'PUT', body: JSON.stringify({ seconds }) }),
   /** Adapter/frontend-0 compatibility endpoint for pre-control-plane clients. */
   setTunerPin: (tunerIndex: number, multiplexId: string) => request<{ pins: TunerPin[] }>(`${V1}/tuners/${tunerIndex}/pin`, {

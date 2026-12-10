@@ -59,7 +59,7 @@
     }),
   );
 
-  const titles: Record<string, string> = { home: 'Home', guide: 'Guide', channels: 'Channels', tuners: 'Tuners', settings: 'Settings', setup: 'Set up' };
+  const titles: Record<string, string> = { home: 'Home', guide: 'Guide', channels: 'Channels', tuners: 'DVB inputs', settings: 'Settings', setup: 'Set up' };
   $effect(() => {
     document.title = `${titles[route.section] ?? 'DVBZig'} · ${config.settings?.instance_name ?? 'DVBZig'}`;
   });

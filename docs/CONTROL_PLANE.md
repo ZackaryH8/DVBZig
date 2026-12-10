@@ -164,6 +164,34 @@ not giving other programs access to `/dev/dvb`.
 `PUT /api/v1/tuner-linger` with `{"seconds": 0-3600}`, or `null` to follow
 `DVBZIG_TUNER_LINGER_SECONDS`, sets the linger without a restart.
 
+`PUT /api/v1/tuners/:adapter_index/:frontend_index/systems` with
+`{"systems": "all" | "DVB-T" | "DVB-T2"}` limits a tuner to one delivery system
+(stored in `tuner_systems`, held in `tuner_policy`). `frontendSupports` honours
+it, so a restricted tuner is never chosen for, or tuned to, a mux of the other
+system: viewing, scanning and guide collection alike. Viewers already on such
+a mux keep watching.
+
+## Scan plan
+
+`scan.selectedPlan` is the one answer to "which muxes exist": scans, guide
+collection, the stream route and every lineup (`lineup.available` via
+`planRank`) go through it. It is the selected transmitters' targets, then muxes
+added by hand (`manual_multiplexes`, tuned with auto FEC/QAM/guard and labelled
+by UHF channel), minus targets switched off (`disabled_scan_targets`, keyed by
+frequency and delivery system). Switching a mux off therefore removes its
+services everywhere at once; for a regional variant the lineup falls back to the
+other transmitter's copy. At most `max_scan_targets` (32) targets.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/v1/scan-targets` | Every configured target, with `enabled`, `manual_id`, `plp_id` |
+| `PUT /api/v1/scan-targets/enabled` | `{frequency_hz, delivery_system, enabled}` |
+| `POST /api/v1/manual-multiplexes` | `{frequency_hz, delivery_system, bandwidth_hz?, plp_id?}` (174-862 MHz; 6/7/8 MHz) |
+| `DELETE /api/v1/manual-multiplexes/:id` | Remove a hand-added mux |
+| `POST /api/v1/scans` | `{frequency_hz, delivery_system}` scans that one enabled target only |
+
+None of these are in the JSON backup yet, like tuner modes and pins.
+
 ## Current follow-up work
 
 - A cold tune (no reader on the MUX yet) still waits for the broadcaster's

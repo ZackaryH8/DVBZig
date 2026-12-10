@@ -1,23 +1,27 @@
 <script lang="ts">
-  import { api, V1, type EpgProgramme, type KnownChannel } from '../api';
+  import { api, V1, type EpgProgramme, type KnownChannel, type ScanTarget } from '../api';
   import Icon from '../ui/Icon.svelte';
   import Badge from '../ui/Badge.svelte';
   import Menu from '../ui/Menu.svelte';
-  import Dialog from '../ui/Dialog.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
+  import ChannelEditDialog from './ChannelEditDialog.svelte';
   import { href, navigate, route } from '../router.svelte';
   import Playlists from './Playlists.svelte';
   import { catalogue, refreshCatalogue } from '../stores/data.svelte';
   import { isAdmin } from '../stores/session.svelte';
   import { toast, toastError } from '../stores/toasts.svelte';
-  import { clock, copyText, isHd, isRadio, isTelevision, mhz, plural } from '../format';
+  import { logoSrc } from '../stores/logos.svelte';
+  import { clock, copyText, isHd, isTelevision, mhz, type Tone } from '../format';
 
-  type View = 'lineup' | 'all' | 'playlists';
-  type Filter = 'all' | 'hd' | 'regional' | 'hidden';
+  type View = 'lineup' | 'playlists';
+  type Filter = 'all' | 'hd' | 'regional' | 'disabled';
 
-  // Each view has its own address, so the Plex settings can link to playlists.
-  const view = $derived<View>(route.sub === 'playlists' ? 'playlists' : route.sub === 'all' ? 'all' : 'lineup');
+  // "Everything received" became DVB inputs → Services.
+  $effect(() => {
+    if (route.sub === 'all') navigate('tuners/services');
+  });
+  const view = $derived<View>(route.sub === 'playlists' ? 'playlists' : 'lineup');
   const show = (next: View) => navigate(next === 'lineup' ? 'channels' : `channels/${next}`);
   let filter = $state<Filter>('all');
   let search = $state('');
@@ -51,34 +55,89 @@
     };
   });
 
-  const byId = $derived(new Map(catalogue.channels.map((channel) => [channel.id, channel])));
+  // ---- the model ---------------------------------------------------------
+  // A channel is a number. Every received TV service carrying that number can
+  // feed it. Services that are the same broadcast on another transmitter
+  // (same network, service id, type and name) form one edition: they are
+  // automatic backups for each other. Different editions of one number are
+  // regional versions, of which the lineup carries one.
 
-  /// Every TV service that competes for one channel number.
-  function variants(lcn: number) {
-    return catalogue.channels.filter((channel) => channel.logical_channel_number === lcn && isTelevision(channel.service_type) && !channel.is_stale && channel.broadcast_visible);
+  let targets = $state<ScanTarget[]>([]);
+  $effect(() => {
+    void catalogue.multiplexes.length;
+    api.scanTargets().then((result) => (targets = result.targets)).catch(() => undefined);
+  });
+  const keyOf = (frequency: number, system: string) => `${frequency}/${system}`;
+  const planIndex = $derived(new Map(targets.map((target, index) => [keyOf(target.frequency_hz, target.delivery_system), index])));
+  const targetFor = (channel: KnownChannel) => targets.find((t) => t.frequency_hz === channel.frequency_hz && t.delivery_system === channel.delivery_system);
+  const rank = (channel: KnownChannel) => planIndex.get(keyOf(channel.frequency_hz, channel.delivery_system)) ?? Number.MAX_SAFE_INTEGER;
+
+  function editionKey(channel: KnownChannel) {
+    // Ids are service-<onid>-<tsid>-<sid>; the tsid differs between transmitters.
+    const parts = channel.id.split('-');
+    return [parts[1], parts[3], channel.service_type, channel.broadcast_name || channel.name].join('|');
   }
 
-  interface Row {
+  type Role = 'used' | 'backup' | 'region' | 'off' | 'mux-off' | 'no-plan';
+  interface Source {
     channel: KnownChannel;
-    lcn: number;
-    hidden: boolean;
-    variantCount: number;
-    preferred: boolean;
+    edition: string;
+    role: Role;
   }
+  interface Row {
+    lcn: number;
+    /// The service the lineup carries, or the best candidate when none is.
+    channel: KnownChannel;
+    published: boolean;
+    sources: Source[];
+    editions: number;
+    backups: number;
+    allOff: boolean;
+    someOff: boolean;
+    pinned: KnownChannel | undefined;
+  }
+
+  const lineupByLcn = $derived(new Map(catalogue.lineup.map((entry) => [entry.logical_channel_number, entry.channel_id])));
 
   const rows = $derived.by(() => {
-    const list: Row[] = [];
-    for (const entry of catalogue.lineup) {
-      const channel = byId.get(entry.channel_id);
-      if (channel) list.push({ channel, lcn: entry.logical_channel_number, hidden: false, variantCount: entry.variant_count, preferred: entry.is_preferred_region });
-    }
-    // Hidden channels are not in the published lineup but must stay listed,
-    // or there would be no way to bring them back.
-    const shown = new Set(list.map((row) => row.lcn));
+    const byLcn = new Map<number, KnownChannel[]>();
     for (const channel of catalogue.channels) {
-      if (!channel.is_hidden || channel.logical_channel_number === null || !isTelevision(channel.service_type) || channel.is_stale) continue;
-      if (shown.has(channel.logical_channel_number)) continue;
-      list.push({ channel, lcn: channel.logical_channel_number, hidden: true, variantCount: variants(channel.logical_channel_number).length, preferred: channel.is_preferred_region });
+      const lcn = channel.logical_channel_number;
+      if (lcn === null || !isTelevision(channel.service_type) || channel.is_stale || !channel.broadcast_visible) continue;
+      (byLcn.get(lcn) ?? byLcn.set(lcn, []).get(lcn)!).push(channel);
+    }
+    const list: Row[] = [];
+    for (const [lcn, services] of byLcn) {
+      const usedId = lineupByLcn.get(lcn);
+      const used = services.find((channel) => channel.id === usedId);
+      services.sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
+      const head = used ?? services.find((channel) => !channel.is_hidden) ?? services[0];
+      const headEdition = editionKey(head);
+      const sources: Source[] = services.map((channel) => {
+        const edition = editionKey(channel);
+        const target = targetFor(channel);
+        let role: Role;
+        if (channel.id === used?.id) role = 'used';
+        else if (channel.is_hidden) role = 'off';
+        else if (!target) role = 'no-plan';
+        else if (!target.enabled) role = 'mux-off';
+        else role = edition === headEdition ? 'backup' : 'region';
+        return { channel, edition, role };
+      });
+      // In use, then its backups, then other regions, then what cannot be used.
+      const order: Record<Role, number> = { used: 0, backup: 1, region: 2, off: 3, 'mux-off': 4, 'no-plan': 5 };
+      sources.sort((a, b) => order[a.role] - order[b.role] || rank(a.channel) - rank(b.channel));
+      list.push({
+        lcn,
+        channel: head,
+        published: !!used,
+        sources,
+        editions: new Set(sources.map((source) => source.edition)).size,
+        backups: sources.filter((source) => source.role === 'backup').length,
+        allOff: services.every((channel) => channel.is_hidden),
+        someOff: services.some((channel) => channel.is_hidden),
+        pinned: services.find((channel) => channel.is_preferred_region),
+      });
     }
     return list.sort((a, b) => a.lcn - b.lcn);
   });
@@ -89,572 +148,311 @@
   const visibleRows = $derived(
     rows.filter((row) => {
       if (filter === 'hd' && !isHd(row.channel.service_type)) return false;
-      if (filter === 'regional' && row.variantCount < 2) return false;
-      if (filter === 'hidden' && !row.hidden) return false;
-      return matches(`${row.lcn} ${row.channel.name} ${row.channel.transmitter_site}`);
+      if (filter === 'regional' && row.editions < 2) return false;
+      if (filter === 'disabled' && row.published) return false;
+      return matches(`${row.lcn} ${row.sources.map((s) => `${s.channel.name} ${s.channel.transmitter_site} ${s.channel.multiplex_name}`).join(' ')}`);
     }),
   );
   const counts = $derived({
     hd: rows.filter((row) => isHd(row.channel.service_type)).length,
-    regional: rows.filter((row) => row.variantCount > 1).length,
-    hidden: rows.filter((row) => row.hidden).length,
+    regional: rows.filter((row) => row.editions > 1).length,
+    disabled: rows.filter((row) => !row.published).length,
+    total: rows.filter((row) => row.published).length,
   });
 
-  function kind(channel: KnownChannel) {
-    if (isHd(channel.service_type)) return 'HD TV';
-    if (isTelevision(channel.service_type)) return 'TV';
-    if (isRadio(channel.service_type)) return 'Radio';
-    return 'Data';
+  let expanded = $state(new Set<number>());
+  function toggleRow(lcn: number) {
+    const next = new Set(expanded);
+    if (!next.delete(lcn)) next.add(lcn);
+    expanded = next;
   }
-
-  function catalogueStatus(channel: KnownChannel): { label: string; tone: 'neutral' | 'success' | 'warning' } {
-    if (channel.is_stale) return { label: 'No longer broadcast', tone: 'warning' };
-    if (!isTelevision(channel.service_type)) return { label: 'Not offered (not TV)', tone: 'neutral' };
-    if (channel.logical_channel_number === null) return { label: 'No channel number', tone: 'warning' };
-    if (!channel.broadcast_visible) return { label: 'Hidden by broadcaster', tone: 'neutral' };
-    if (channel.is_hidden) return { label: 'Hidden', tone: 'neutral' };
-    return catalogue.lineup.some((entry) => entry.channel_id === channel.id) ? { label: 'In lineup', tone: 'success' } : { label: 'Other region', tone: 'neutral' };
-  }
-
-  const everything = $derived(
-    catalogue.channels
-      .filter((channel) => matches(`${channel.logical_channel_number ?? ''} ${channel.name} ${channel.provider} ${channel.multiplex_name} ${channel.transmitter_site}`))
-      .slice()
-      .sort((a, b) => (a.logical_channel_number ?? 99999) - (b.logical_channel_number ?? 99999) || a.name.localeCompare(b.name)),
-  );
 
   const streamUrl = (channel: KnownChannel) => new URL(`${V1}/channels/${encodeURIComponent(channel.id)}/stream`, window.location.origin).href;
   const playlistHref = (channel: KnownChannel) =>
     `data:audio/x-mpegurl;charset=utf-8,${encodeURIComponent(`#EXTM3U\n#EXTINF:-1,${channel.name}\n${streamUrl(channel)}\n`)}`;
   const playlistName = (channel: KnownChannel) => `${channel.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'channel'}.m3u`;
 
-  async function setHidden(channel: KnownChannel, hidden: boolean) {
-    busy = channel.id;
+  async function run(key: string, work: () => Promise<unknown>) {
+    busy = key;
     try {
-      await (hidden ? api.hideChannel(channel.id) : api.unhideChannel(channel.id));
-      await refreshCatalogue();
-      toast(hidden ? `${channel.name} is hidden from Plex and apps.` : `${channel.name} is back in Plex and apps.`);
+      await work();
     } catch (err) {
       toastError(err);
     } finally {
       busy = '';
+      await refreshCatalogue();
     }
   }
 
-  // ---- edit dialog ----------------------------------------------------
+  /// The number as a whole: every service that could feed it.
+  const setRowEnabled = (row: Row, enabled: boolean) =>
+    run(`lcn-${row.lcn}`, async () => {
+      for (const { channel } of row.sources) {
+        if (channel.is_hidden === !enabled) continue;
+        await (enabled ? api.unhideChannel(channel.id) : api.hideChannel(channel.id));
+      }
+    });
+  const setSourceEnabled = (row: Row, channel: KnownChannel, enabled: boolean) =>
+    run(`lcn-${row.lcn}`, () => (enabled ? api.unhideChannel(channel.id) : api.hideChannel(channel.id)));
+  const useSource = (row: Row, choice: string) =>
+    run(`lcn-${row.lcn}`, async () => {
+      if (choice === 'auto') {
+        if (row.pinned) await api.clearPreferredChannel(row.pinned.id);
+      } else {
+        await api.preferChannel(choice);
+      }
+    });
+
+  const roleLabel: Record<Role, { text: string; tone: Tone }> = {
+    used: { text: 'in use', tone: 'success' },
+    backup: { text: 'backup', tone: 'accent' },
+    region: { text: 'other region', tone: 'neutral' },
+    off: { text: 'off', tone: 'neutral' },
+    'mux-off': { text: 'mux off', tone: 'warning' },
+    'no-plan': { text: 'not in scan plan', tone: 'warning' },
+  };
+  const where = (channel: KnownChannel) => [channel.transmitter_site, channel.multiplex_name].filter(Boolean).join(' · ') || mhz(channel.frequency_hz);
 
   let editOpen = $state(false);
   let editId = $state('');
-  let editName = $state('');
-  let editFallbacks = $state<string[]>([]);
-  let addChoice = $state('');
-  let saving = $state(false);
-  // Bumped after a logo change so the preview and the table refetch it.
-  let logoVersion = $state(Date.now());
-  const editing = $derived(byId.get(editId));
-
-  const siteOf = (channel: KnownChannel) => channel.transmitter_site || channel.multiplex_name || 'unknown transmitter';
-  const logoSrc = (channel: KnownChannel) => (channel.logo_url ? `${channel.logo_url}?v=${logoVersion}` : null);
-  const stem = (name: string) => normalise(name).replace(/\s*hd$/, '').replace(/[^a-z0-9]/g, '');
-
-  /// The SD or HD version of a channel, matched by name: the one fallback
-  /// worth offering in a single click.
-  const counterpart = $derived.by(() => {
-    if (!editing) return null;
-    const wantHd = !isHd(editing.service_type);
-    return (
-      catalogue.channels.find(
-        (channel) =>
-          channel.id !== editing.id &&
-          !channel.is_stale &&
-          isHd(channel.service_type) === wantHd &&
-          isTelevision(channel.service_type) &&
-          stem(channel.broadcast_name) === stem(editing.broadcast_name) &&
-          !editFallbacks.includes(channel.id),
-      ) ?? null
-    );
-  });
-
-  const fallbackOptions = $derived(
-    editing
-      ? catalogue.channels
-          .filter((channel) => channel.id !== editing.id && !channel.is_stale && (isTelevision(channel.service_type) || isRadio(channel.service_type)))
-          .filter((channel) => !editFallbacks.includes(channel.id) && !editing.copies.includes(channel.id))
-          .slice()
-          .sort((a, b) => (a.logical_channel_number ?? 99999) - (b.logical_channel_number ?? 99999) || a.name.localeCompare(b.name))
-      : [],
-  );
-
   function editChannel(channel: KnownChannel) {
     editId = channel.id;
-    editName = channel.has_display_name ? channel.name : '';
-    editFallbacks = [...channel.alternates];
-    addChoice = '';
     editOpen = true;
-  }
-
-  function moveFallback(index: number, by: number) {
-    const next = [...editFallbacks];
-    const [item] = next.splice(index, 1);
-    next.splice(index + by, 0, item);
-    editFallbacks = next;
-  }
-
-  async function saveEdit() {
-    const channel = editing;
-    if (!channel) return;
-    saving = true;
-    try {
-      const name = editName.trim();
-      if (name && name !== channel.broadcast_name) {
-        if (name !== channel.name || !channel.has_display_name) await api.renameChannel(channel.id, name);
-      } else if (channel.has_display_name) {
-        await api.resetChannelName(channel.id);
-      }
-      if (editFallbacks.join('\n') !== channel.alternates.join('\n')) await api.setChannelAlternates(channel.id, editFallbacks);
-      await refreshCatalogue();
-      editOpen = false;
-      toast(`${name || channel.broadcast_name} saved.`);
-    } catch (err) {
-      toastError(err);
-    } finally {
-      saving = false;
-    }
-  }
-
-  async function uploadLogo(event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file || !editing) return;
-    try {
-      await api.uploadChannelLogo(editing.id, file);
-      logoVersion = Date.now();
-      await refreshCatalogue();
-      toast('Logo uploaded.');
-    } catch (err) {
-      toastError(err);
-    }
-  }
-
-  async function removeLogo() {
-    if (!editing) return;
-    try {
-      await api.removeChannelLogo(editing.id);
-      logoVersion = Date.now();
-      await refreshCatalogue();
-      toast('Uploaded logo removed.');
-    } catch (err) {
-      toastError(err);
-    }
   }
 
   async function copyStream(channel: KnownChannel) {
     await copyText(streamUrl(channel));
-    toast('Stream link copied. Open it in VLC or another player on your network.', 'accent');
-  }
-
-  // ---- region dialog -------------------------------------------------
-
-  let regionOpen = $state(false);
-  let regionLcn = $state(0);
-  let regionChoice = $state('auto');
-  const regionOptions = $derived(regionOpen ? variants(regionLcn) : []);
-
-  function chooseRegion(row: Row) {
-    regionLcn = row.lcn;
-    const preferred = variants(row.lcn).find((channel) => channel.is_preferred_region);
-    regionChoice = preferred?.id ?? 'auto';
-    regionOpen = true;
-  }
-
-  async function saveRegion() {
-    try {
-      if (regionChoice === 'auto') {
-        const preferred = regionOptions.find((channel) => channel.is_preferred_region);
-        if (preferred) await api.clearPreferredChannel(preferred.id);
-      } else {
-        await api.preferChannel(regionChoice);
-      }
-      await refreshCatalogue();
-      regionOpen = false;
-      toast(`Channel ${regionLcn} updated.`);
-    } catch (err) {
-      toastError(err);
-    }
+    toast('Stream URL copied.', 'accent');
   }
 </script>
 
-<PageHeader title="Channels" description="The channel list Plex and other apps see. Hide channels you don't want, choose which region's version a channel number shows, and build your own playlists.">
+<PageHeader title="Channels" description="What Plex (HDHomeRun), lineup.m3u and xmltv.xml carry: one channel per number, fed by the services received on it.">
   {#snippet actions()}
-    <a class="btn" href="/lineup.m3u" download="dvbzig.m3u"><Icon name="download" size={16} />Playlist for VLC &amp; Kodi</a>
-    {#if isAdmin()}<a class="btn" href={href('settings/transmitter')}><Icon name="search" size={16} />Find channels</a>{/if}
+    <a class="btn btn-sm" href="/lineup.m3u" download="dvbzig.m3u"><Icon name="download" size={15} />lineup.m3u</a>
   {/snippet}
 </PageHeader>
 
-<div class="toolbar">
-  <div class="segmented" role="group" aria-label="View">
-    <button aria-pressed={view === 'lineup'} onclick={() => show('lineup')}>Channel list</button>
-    <button aria-pressed={view === 'playlists'} onclick={() => show('playlists')}>Playlists</button>
-    <button aria-pressed={view === 'all'} onclick={() => show('all')}>Everything received</button>
-  </div>
-  {#if view !== 'playlists'}<div class="search">
-    <Icon name="search" size={16} />
-    <input class="input" placeholder={view === 'lineup' ? 'Search channels' : 'Search everything received'} bind:value={search} aria-label="Search channels" />
-  </div>{/if}
-</div>
+<nav class="tabs" aria-label="Channels">
+  <a href={href('channels')} class:active={view === 'lineup'} aria-current={view === 'lineup' ? 'page' : undefined}>Lineup<span>{counts.total}</span></a>
+  <a href={href('channels/playlists')} class:active={view === 'playlists'} aria-current={view === 'playlists' ? 'page' : undefined}>Playlists<span>{catalogue.playlists?.playlists.length ?? 0}</span></a>
+</nav>
 
 {#if view === 'lineup'}
-  <div class="filters" role="group" aria-label="Filter">
-    <button class:active={filter === 'all'} onclick={() => (filter = 'all')}>All <span>{rows.length}</span></button>
-    <button class:active={filter === 'hd'} onclick={() => (filter = 'hd')}>HD <span>{counts.hd}</span></button>
-    {#if counts.regional}<button class:active={filter === 'regional'} onclick={() => (filter = 'regional')}>Choice of region <span>{counts.regional}</span></button>{/if}
-    {#if counts.hidden}<button class:active={filter === 'hidden'} onclick={() => (filter = 'hidden')}>Hidden <span>{counts.hidden}</span></button>{/if}
+  <div class="toolbar">
+    <div class="search">
+      <Icon name="search" size={16} />
+      <input class="input-sm" placeholder="Name, number, transmitter, mux…" bind:value={search} aria-label="Search channels" />
+    </div>
+    <div class="segmented" role="group" aria-label="Filter">
+      <button aria-pressed={filter === 'all'} onclick={() => (filter = 'all')}>All</button>
+      <button aria-pressed={filter === 'hd'} onclick={() => (filter = 'hd')}>HD {counts.hd}</button>
+      {#if counts.regional}<button aria-pressed={filter === 'regional'} onclick={() => (filter = 'regional')}>Regional {counts.regional}</button>{/if}
+      {#if counts.disabled}<button aria-pressed={filter === 'disabled'} onclick={() => (filter = 'disabled')}>Not carried {counts.disabled}</button>{/if}
+    </div>
   </div>
 
   <section class="card">
     {#if !catalogue.loaded}
-      <div class="card-body stack-sm">{#each [1, 2, 3, 4, 5] as _}<div class="skeleton" style="height: 38px"></div>{/each}</div>
+      <div class="card-body stack-sm">{#each [1, 2, 3, 4, 5] as _}<div class="skeleton" style="height: 28px"></div>{/each}</div>
     {:else if rows.length === 0}
-      <EmptyState icon="channels" title="No channels yet" description="Scan for channels to build your channel list.">
-        {#if isAdmin()}<a class="btn btn-primary" href={href('setup')}>Find channels</a>{/if}
+      <EmptyState icon="channels" title="No channels" description="Nothing with a channel number has been received yet.">
+        {#if isAdmin()}<a class="btn btn-primary" href={href('tuners/scan')}>Scan</a>{/if}
       </EmptyState>
     {:else if visibleRows.length === 0}
-      <EmptyState icon="search" title="No channels match" description="Try a different name or number, or clear the filter." />
+      <EmptyState icon="search" title="No channels match" />
     {:else}
       <div class="table-wrap">
-        <table class="table">
-          <thead><tr><th class="num">No.</th><th>Channel</th><th>On now</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+        <table class="table dense">
+          <thead>
+            <tr>
+              <th class="check"><span class="sr-only">Sources</span></th>
+              <th class="check" title="Unticked channels are left out of the lineup.">On</th>
+              <th class="num">No.</th>
+              <th>Name</th>
+              <th>Source</th>
+              <th class="num" title="Received services that can feed this number">Sources</th>
+              <th class="now">On now</th>
+              <th class="actions"><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
           <tbody>
-            {#each visibleRows as row (row.channel.id)}
-              {@const programme = nowOn.get(row.channel.id)}
-              <tr class:hidden-row={row.hidden}>
+            {#each visibleRows as row (row.lcn)}
+              {@const programme = row.published ? nowOn.get(row.channel.id) : undefined}
+              {@const open = expanded.has(row.lcn)}
+              {@const key = `lcn-${row.lcn}`}
+              <tr class:off={!row.published} class:expanded={open}>
+                <td class="check">
+                  <button class="btn btn-ghost btn-icon btn-sm" aria-expanded={open} aria-label={`Sources for ${row.lcn}`} onclick={() => toggleRow(row.lcn)}>
+                    <Icon name={open ? 'chevron-down' : 'chevron-right'} size={15} />
+                  </button>
+                </td>
+                <td class="check">
+                  <input type="checkbox" checked={!row.allOff} indeterminate={row.someOff && !row.allOff} disabled={!isAdmin() || busy === key} aria-label={`Carry channel ${row.lcn}`} onchange={(e) => setRowEnabled(row, e.currentTarget.checked)} />
+                </td>
                 <td class="num lcn">{row.lcn}</td>
-                <td>
-                  <div class="row-tight">
+                <td class="nowrap">
+                  <span class="row-tight">
                     {#if logoSrc(row.channel)}<img class="logo" src={logoSrc(row.channel)} alt="" loading="lazy" />{/if}
-                    <strong>{row.channel.name}</strong>
+                    {#if isAdmin()}<button class="link" onclick={() => editChannel(row.channel)}>{row.channel.name}</button>{:else}<strong>{row.channel.name}</strong>{/if}
                     {#if isHd(row.channel.service_type)}<Badge tone="accent">HD</Badge>{/if}
-                    {#if row.hidden}<Badge><Icon name="eye-off" size={12} />Hidden</Badge>{/if}
-                  </div>
-                  {#if row.variantCount > 1}
-                    <div class="small muted">{row.channel.transmitter_site || row.channel.multiplex_name} · {row.preferred ? 'your choice' : 'automatic'} · {row.variantCount} regions available</div>
-                  {/if}
+                  </span>
+                </td>
+                <td class="nowrap">
+                  {#if row.published}
+                    {where(row.channel)}
+                    {#if row.pinned}<span class="muted tiny" title="Chosen by hand; otherwise the first transmitter in the scan plan wins.">· chosen</span>{/if}
+                  {:else}<span class="muted">not carried</span>{/if}
+                </td>
+                <td class="num nowrap">
+                  <button class="link plain" onclick={() => toggleRow(row.lcn)} title="Show sources">
+                    {row.sources.length}{#if row.editions > 1}<span class="muted tiny">&nbsp;· {row.editions} regions</span>{/if}
+                  </button>
                 </td>
                 <td class="now">
-                  {#if programme}
-                    <div class="programme">{programme.title}</div>
-                    <div class="small muted">Until {clock.format(new Date(programme.end_at))}</div>
-                  {:else}<span class="muted small">—</span>{/if}
+                  {#if programme}<span class="programme">{programme.title}</span> <span class="muted small">→ {clock.format(new Date(programme.end_at))}</span>{:else}<span class="muted">—</span>{/if}
                 </td>
-                <td class="actions"><div class="row-actions">
-                  {#if isAdmin() && row.hidden}
-                    <button class="btn btn-sm" disabled={busy === row.channel.id} onclick={() => setHidden(row.channel, false)}><Icon name="eye" size={15} />Show</button>
-                  {/if}
+                <td class="actions">
                   <Menu label={`Actions for ${row.channel.name}`}>
                     {#if isAdmin()}
-                      {#if row.hidden}
-                        <button onclick={() => setHidden(row.channel, false)}><Icon name="eye" size={16} />Show in Plex and apps</button>
-                      {:else}
-                        <button onclick={() => setHidden(row.channel, true)}><Icon name="eye-off" size={16} />Hide from Plex and apps</button>
-                      {/if}
-                      <button onclick={() => editChannel(row.channel)}><Icon name="settings" size={16} />Edit channel…</button>
-                      {#if row.variantCount > 1 || row.preferred}
-                        <button onclick={() => chooseRegion(row)}><Icon name="map" size={16} />Choose region…</button>
-                      {/if}
+                      <button onclick={() => editChannel(row.channel)}><Icon name="settings" size={16} />Name, logo, fallbacks…</button>
                       <hr />
                     {/if}
-                    <button onclick={() => copyStream(row.channel)}><Icon name="copy" size={16} />Copy stream link</button>
+                    <button onclick={() => copyStream(row.channel)}><Icon name="copy" size={16} />Copy stream URL</button>
                     <a href={playlistHref(row.channel)} download={playlistName(row.channel)}><Icon name="play" size={16} />Open in VLC</a>
                   </Menu>
-                </div></td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-      <div class="card-footer muted small">{plural(visibleRows.length, 'channel')} shown</div>
-    {/if}
-  </section>
-{:else if view === 'playlists'}
-  <Playlists />
-{:else}
-  <section class="card">
-    <div class="card-header"><div><h2>Everything received</h2><p>Every service your tuners have found, including radio, data services and other regions' versions. Only TV channels with a channel number are offered to Plex.</p></div></div>
-    {#if everything.length === 0}
-      <EmptyState icon="search" title={catalogue.channels.length ? 'Nothing matches' : 'Nothing received yet'} />
-    {:else}
-      <div class="table-wrap">
-        <table class="table">
-          <thead><tr><th class="num">No.</th><th>Name</th><th>Type</th><th>Multiplex</th><th>Status</th></tr></thead>
-          <tbody>
-            {#each everything as channel (channel.id)}
-              {@const status = catalogueStatus(channel)}
-              <tr>
-                <td class="num">{channel.logical_channel_number ?? '—'}</td>
-                <td>
-                  <div class="row-tight">
-                    {#if logoSrc(channel)}<img class="logo" src={logoSrc(channel)} alt="" loading="lazy" />{/if}
-                    {#if isAdmin()}<button class="link-button" onclick={() => editChannel(channel)}><strong>{channel.name}</strong></button>{:else}<strong>{channel.name}</strong>{/if}
-                  </div>
-                  <div class="small muted">{channel.provider}{#if channel.has_display_name} · broadcast as {channel.broadcast_name}{/if}</div>
                 </td>
-                <td>{kind(channel)}</td>
-                <td><div>{channel.multiplex_name || mhz(channel.frequency_hz)}</div><div class="small muted">{channel.transmitter_site} · {channel.delivery_system}</div></td>
-                <td><Badge tone={status.tone}>{status.label}</Badge></td>
               </tr>
+              {#if open}
+                <tr class="expanded">
+                  <td></td>
+                  <td colspan="7">
+                    <table class="sources">
+                      <thead>
+                        <tr>
+                          <th class="check" title="Which source the lineup carries">Use</th>
+                          <th class="check" title="Unticked services are never used">On</th>
+                          <th>Service</th>
+                          <th>Transmitter · mux</th>
+                          <th>Role</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td class="check"><input type="radio" name={`use-${row.lcn}`} checked={!row.pinned} disabled={!isAdmin() || busy === key} onchange={() => useSource(row, 'auto')} aria-label="Automatic" /></td>
+                          <td></td>
+                          <td colspan="3" class="muted">Automatic: first transmitter in the scan plan</td>
+                        </tr>
+                        {#each row.sources as source (source.channel.id)}
+                          {@const role = roleLabel[source.role]}
+                          {@const usable = source.role === 'used' || source.role === 'backup' || source.role === 'region'}
+                          <tr class:off={!usable}>
+                            <td class="check"><input type="radio" name={`use-${row.lcn}`} checked={row.pinned?.id === source.channel.id} disabled={!isAdmin() || busy === key || !usable} onchange={() => useSource(row, source.channel.id)} aria-label={`Use ${source.channel.name} from ${where(source.channel)}`} /></td>
+                            <td class="check"><input type="checkbox" checked={!source.channel.is_hidden} disabled={!isAdmin() || busy === key} onchange={(e) => setSourceEnabled(row, source.channel, e.currentTarget.checked)} aria-label={`Enable ${source.channel.name} from ${where(source.channel)}`} /></td>
+                            <td class="nowrap">{source.channel.name} <span class="muted mono tiny">{source.channel.id.replace(/^service-/, '')}</span></td>
+                            <td class="nowrap">{where(source.channel)} <span class="muted">{mhz(source.channel.frequency_hz)}</span></td>
+                            <td class="nowrap">
+                              <Badge tone={role.tone}>{role.text}</Badge>
+                              {#if source.role === 'mux-off' || source.role === 'no-plan'}<a class="tiny" href={href('tuners/muxes')}>muxes</a>{/if}
+                            </td>
+                          </tr>
+                        {/each}
+                      </tbody>
+                    </table>
+                    <p class="muted tiny legend">Backups carry the same programmes and are tried automatically when the source in use cannot be tuned. Other regions are only tried if listed under fallbacks.</p>
+                  </td>
+                </tr>
+              {/if}
             {/each}
           </tbody>
         </table>
       </div>
-      <div class="card-footer muted small">{plural(everything.length, 'service')}</div>
+      <div class="card-footer muted small">{visibleRows.length} of {rows.length} channels · {counts.total} carried</div>
     {/if}
   </section>
+{:else}
+  <Playlists />
 {/if}
 
-<Dialog bind:open={regionOpen} title={`Channel ${regionLcn}: choose a region`} description="Your aerial receives this channel from more than one region. Plex and apps get the one you choose here; the others stay available in “Everything received”.">
-  <div class="stack-sm">
-    <label class="choice">
-      <input type="radio" name="region" value="auto" bind:group={regionChoice} />
-      <span class="choice-body"><span class="choice-title">Automatic</span><span class="choice-detail">Use the version from your first transmitter.</span></span>
-    </label>
-    {#each regionOptions as option (option.id)}
-      <label class="choice">
-        <input type="radio" name="region" value={option.id} bind:group={regionChoice} />
-        <span class="choice-body"><span class="choice-title">{option.name}</span><span class="choice-detail">From {option.transmitter_site || 'unknown transmitter'} · {option.multiplex_name}</span></span>
-      </label>
-    {/each}
-  </div>
-  {#snippet footer()}
-    <button class="btn" onclick={() => (regionOpen = false)}>Cancel</button>
-    <button class="btn btn-primary" onclick={saveRegion}>Save</button>
-  {/snippet}
-</Dialog>
-
-<Dialog bind:open={editOpen} size="lg" title={editing ? `Edit ${editing.broadcast_name}` : 'Edit channel'} description="Names and logos apply everywhere, Plex included. Channel numbers stay as broadcast; to renumber, use a playlist.">
-  {#if editing}
-    <div class="stack">
-      <div class="field">
-        <label class="label" for="channel-name">Name</label>
-        <input id="channel-name" class="input" maxlength="60" placeholder={editing.broadcast_name} bind:value={editName} />
-        <p class="small muted">Leave empty to use the broadcast name, {editing.broadcast_name}.</p>
-      </div>
-
-      <div class="field">
-        <span class="label">Logo</span>
-        <div class="logo-row">
-          <div class="logo-preview">
-            {#if logoSrc(editing)}<img src={logoSrc(editing)} alt={`${editing.name} logo`} />{:else}<span class="muted small">None</span>{/if}
-          </div>
-          <div class="stack-sm">
-            <label class="btn btn-sm">
-              <Icon name="plus" size={15} />Upload…
-              <input class="sr-only" type="file" accept="image/png,image/jpeg,image/webp" onchange={uploadLogo} />
-            </label>
-            {#if editing.logo_url}<button class="btn btn-sm" onclick={removeLogo}><Icon name="trash" size={15} />Remove upload</button>{/if}
-          </div>
-        </div>
-        <p class="small muted">PNG, JPEG or WebP, up to 512 KB. Without an upload, DVBZig looks for a picon named after the channel (for example <span class="mono">bbctwohd.png</span>) in the <span class="mono">picons</span> folder of its data directory.</p>
-      </div>
-
-      <div class="field">
-        <span class="label">If this channel can't be tuned</span>
-        {#if editing.copies.length}
-          <p class="small muted">DVBZig first tries the same channel from your other transmitters:</p>
-          <ul class="fallbacks">
-            {#each editing.copies as id (id)}
-              {@const copy = byId.get(id)}
-              {#if copy}<li><span class="grow">{copy.name} <span class="muted small">from {siteOf(copy)}</span></span><Badge>Automatic</Badge></li>{/if}
-            {/each}
-          </ul>
-        {/if}
-        {#if editFallbacks.length}
-          <p class="small muted">{editing.copies.length ? 'Then' : 'It tries'} these, in order:</p>
-          <ul class="fallbacks">
-            {#each editFallbacks as id, index (id)}
-              {@const fallback = byId.get(id)}
-              <li>
-                <span class="grow">{fallback?.name ?? id} {#if fallback}<span class="muted small">{fallback.logical_channel_number ?? '—'} · from {siteOf(fallback)}</span>{/if}</span>
-                <button class="btn btn-sm btn-icon" aria-label="Move up" disabled={index === 0} onclick={() => moveFallback(index, -1)}><Icon name="chevron-up" size={15} /></button>
-                <button class="btn btn-sm btn-icon" aria-label="Move down" disabled={index === editFallbacks.length - 1} onclick={() => moveFallback(index, 1)}><Icon name="chevron-down" size={15} /></button>
-                <button class="btn btn-sm btn-icon" aria-label="Remove" onclick={() => (editFallbacks = editFallbacks.filter((item) => item !== id))}><Icon name="x" size={15} /></button>
-              </li>
-            {/each}
-          </ul>
-        {:else if !editing.copies.length}
-          <p class="small muted">Nothing yet: if every tuner is busy or the signal fails, the viewer gets an error.</p>
-        {/if}
-        {#if counterpart && editFallbacks.length < 8}
-          <button class="btn btn-sm" onclick={() => (editFallbacks = [...editFallbacks, counterpart.id])}><Icon name="plus" size={15} />Add {counterpart.name} ({isHd(counterpart.service_type) ? 'HD' : 'SD'})</button>
-        {/if}
-        {#if editFallbacks.length < 8}
-          <div class="row-tight add-row">
-            <select class="input" bind:value={addChoice} aria-label="Add a fallback">
-              <option value="">Add another channel…</option>
-              {#each fallbackOptions as option (option.id)}
-                <option value={option.id}>{option.logical_channel_number ?? '—'} {option.name} · {siteOf(option)}</option>
-              {/each}
-            </select>
-            <button class="btn btn-sm" disabled={!addChoice} onclick={() => { editFallbacks = [...editFallbacks, addChoice]; addChoice = ''; }}>Add</button>
-          </div>
-        {/if}
-        <p class="small muted">Another region's version counts as a different channel, so it is only used if you add it here.</p>
-      </div>
-    </div>
-  {/if}
-  {#snippet footer()}
-    <button class="btn" onclick={() => (editOpen = false)}>Cancel</button>
-    <button class="btn btn-primary" disabled={saving} onclick={saveEdit}>Save</button>
-  {/snippet}
-</Dialog>
+<ChannelEditDialog bind:open={editOpen} channelId={editId} />
 
 <style>
   .logo {
-    width: 28px;
-    height: 20px;
+    width: 24px;
+    height: 16px;
     object-fit: contain;
   }
-  .logo-row {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-  }
-  .logo-preview {
-    width: 96px;
-    height: 64px;
-    display: grid;
-    place-items: center;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface-2, var(--surface));
-  }
-  .logo-preview img {
-    max-width: 88px;
-    max-height: 56px;
-    object-fit: contain;
-  }
-  .fallbacks {
-    list-style: none;
-    margin: 0 0 var(--space-2);
-    padding: 0;
-    display: grid;
-    gap: var(--space-1, 4px);
-  }
-  .fallbacks li {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: 6px var(--space-2);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-  }
-  .grow {
-    flex: 1;
-    min-width: 0;
-  }
-  .add-row {
-    margin-top: var(--space-2);
-  }
-  .add-row select {
-    flex: 1;
-  }
-  .link-button {
+  .link {
     background: none;
     border: 0;
     padding: 0;
     font: inherit;
+    font-weight: 600;
     color: inherit;
     cursor: pointer;
     text-align: left;
   }
-  .link-button:hover strong {
+  .link:hover {
     text-decoration: underline;
   }
   .toolbar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
+    gap: var(--space-2);
     flex-wrap: wrap;
     margin-bottom: var(--space-3);
   }
   .search {
     position: relative;
-    flex: 0 1 340px;
+    flex: 0 1 280px;
   }
   .search :global(.icon) {
     position: absolute;
-    left: 11px;
+    left: 8px;
     top: 50%;
     transform: translateY(-50%);
     color: var(--text-3);
   }
-  .search .input {
-    padding-left: 34px;
+  .search .input-sm {
+    width: 100%;
+    padding-left: 28px;
   }
-  .filters {
-    display: flex;
-    gap: var(--space-2);
-    flex-wrap: wrap;
-    margin-bottom: var(--space-3);
-  }
-  .filters button {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 30px;
-    padding: 0 var(--space-3);
-    border-radius: 999px;
-    border: 1px solid var(--border-strong);
-    background: var(--surface);
-    color: var(--text-2);
-    font: inherit;
-    font-size: 0.86rem;
-    font-weight: 550;
-    cursor: pointer;
-  }
-  .filters button span {
-    color: var(--text-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .filters button.active {
-    background: var(--text);
-    border-color: var(--text);
-    color: var(--surface);
-  }
-  .filters button.active span {
+  .link.plain {
+    font-weight: 400;
     color: inherit;
-    opacity: 0.7;
+  }
+  .sources {
+    width: auto;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+  }
+  .sources th {
+    text-align: left;
+    font-weight: 600;
+    color: var(--text-3);
+    padding: 2px var(--space-3) 4px 0;
+  }
+  .sources td {
+    padding: 3px var(--space-3) 3px 0;
+    background: transparent;
+  }
+  .sources tr.off td {
+    color: var(--text-3);
+  }
+  .legend {
+    margin: var(--space-2) 0 0;
   }
   .lcn {
     font-weight: 650;
     color: var(--text-2);
   }
   .now {
-    max-width: 360px;
-  }
-  .programme {
+    max-width: 320px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .hidden-row td {
-    color: var(--text-3);
-  }
-  .hidden-row strong {
-    color: var(--text-2);
-  }
-  .row-actions {
-    display: flex;
-    gap: var(--space-2);
-    justify-content: flex-end;
-    align-items: center;
-  }
-  @media (max-width: 720px) {
+  @media (max-width: 900px) {
     .now {
-      display: none;
-    }
-    th:nth-child(3) {
       display: none;
     }
   }

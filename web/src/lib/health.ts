@@ -82,11 +82,11 @@ export function issues(input: {
       tone: 'info',
       title: 'The last scan was incomplete',
       detail: `${scan.services_without_lcn > 0 ? `${scan.services_without_lcn} channels arrived without a channel number. ` : ''}${scan.incomplete_multiplexes > 0 ? 'Some frequencies had a weak signal. ' : ''}Scanning again often fills the gaps.`,
-      action: isAdmin ? { label: 'Scan again', href: 'settings/transmitter' } : undefined,
+      action: isAdmin ? { label: 'Scan again', href: 'tuners/scan' } : undefined,
     });
   }
   if (scan.status === 'failed') {
-    list.push({ id: 'scan-failed', tone: 'danger', title: 'The last scan failed', detail: scan.error || 'No details were reported.', action: isAdmin ? { label: 'Try again', href: 'settings/transmitter' } : undefined });
+    list.push({ id: 'scan-failed', tone: 'danger', title: 'The last scan failed', detail: scan.error || 'No details were reported.', action: isAdmin ? { label: 'Try again', href: 'tuners/scan' } : undefined });
   }
   if (hd && hd.busy_rejections > 0) {
     list.push({

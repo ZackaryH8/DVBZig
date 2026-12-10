@@ -5,7 +5,7 @@
 //! `dvb/`. Ownership of a frontend is decided elsewhere (`control/`); this layer
 //! only does what it is told with the frontend it is handed.
 
-const uapi = @import("dvb/uapi.zig");
+pub const uapi = @import("dvb/uapi.zig");
 pub const frontend = @import("dvb/frontend.zig");
 pub const signal = @import("dvb/signal.zig");
 pub const diagnostics = @import("dvb/diagnostics.zig");
@@ -54,6 +54,7 @@ pub const epg_dwell_seconds = epg_harvest.epg_dwell_seconds;
 pub const discover = frontend.discover;
 pub const positionKey = frontend.positionKey;
 pub const TunerMode = tuner_policy.Mode;
+pub const TunerSystems = tuner_policy.Systems;
 pub const frontendSupports = frontend.frontendSupports;
 pub const openFrontendForUse = frontend.openFrontendForUse;
 pub const scanUkUhf = scanner.scanUkUhf;

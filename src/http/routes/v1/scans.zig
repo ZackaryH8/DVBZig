@@ -4,10 +4,26 @@ const render = @import("../../json.zig");
 const App = @import("../../app.zig").App;
 const guard = @import("../../middleware.zig");
 const reply = @import("../../response.zig");
+const dvb = @import("../../../dvb.zig");
 
 const ScanRequest = struct {
     postcode: ?[]const u8 = null,
+    /// Scan only this mux of the plan, leaving every other one as it is.
+    frequency_hz: ?u32 = null,
+    delivery_system: ?[]const u8 = null,
 };
+
+/// The one target of the plan a single-mux scan asked for.
+fn onlyTarget(plan: dvb.ScanPlan, frequency_hz: u32, delivery_system: []const u8) ?dvb.ScanPlan {
+    for (plan.slice()) |target| {
+        if (target.frequency_hz != frequency_hz) continue;
+        if (!std.mem.eql(u8, dvb.deliverySystemName(target.delivery_system), delivery_system)) continue;
+        var single = dvb.ScanPlan{};
+        single.appendUnique(target) catch return null;
+        return single;
+    }
+    return null;
+}
 
 pub fn register(router: anytype) void {
     router.get("/scans/current", scanStatus, .{});
@@ -30,9 +46,16 @@ fn startScan(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
     const preferences = try app.db.appSettings();
     defer preferences.deinit(app.allocator);
     const postcode = if (payload) |value| value.postcode orelse preferences.default_postcode else preferences.default_postcode;
-    const plan = app.selectedScanPlan() catch {
+    const selected = app.selectedScanPlan() catch {
         reply.json(res, 400, "{\"error\":\"configured transmitter selection is invalid\"}");
         return;
+    };
+    var plan = selected;
+    if (payload) |value| if (value.frequency_hz) |frequency| {
+        plan = onlyTarget(selected, frequency, value.delivery_system orelse "DVB-T") orelse {
+            reply.json(res, 404, "{\"error\":\"that mux is not in the scan plan, or it is switched off\"}");
+            return;
+        };
     };
     app.scans.start(postcode, plan) catch |err| switch (err) {
         error.InvalidPostcode => {

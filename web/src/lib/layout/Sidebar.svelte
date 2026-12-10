@@ -12,7 +12,7 @@
     { section: 'home', label: 'Home', icon: 'home' },
     { section: 'guide', label: 'Guide', icon: 'guide' },
     { section: 'channels', label: 'Channels', icon: 'channels' },
-    { section: 'tuners', label: 'Tuners', icon: 'tuner' },
+    { section: 'tuners', label: 'DVB inputs', icon: 'tuner' },
     { section: 'settings', label: 'Settings', icon: 'settings' },
   ];
 

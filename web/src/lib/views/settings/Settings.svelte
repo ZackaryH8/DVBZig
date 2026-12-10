@@ -1,9 +1,8 @@
 <script lang="ts">
   import Icon, { type IconName } from '../../ui/Icon.svelte';
-  import { href, route, type SettingsSection } from '../../router.svelte';
+  import { href, navigate, route, type SettingsSection } from '../../router.svelte';
   import { isAdmin } from '../../stores/session.svelte';
   import General from './General.svelte';
-  import Transmitter from './Transmitter.svelte';
   import GuideData from './GuideData.svelte';
   import Plex from './Plex.svelte';
   import Users from './Users.svelte';
@@ -15,7 +14,6 @@
 
   const sections: { id: SettingsSection; label: string; icon: IconName; admin: boolean }[] = [
     { id: 'general', label: 'General', icon: 'settings', admin: true },
-    { id: 'transmitter', label: 'Transmitter & channels', icon: 'tuner', admin: true },
     { id: 'guide', label: 'Guide', icon: 'guide', admin: true },
     { id: 'plex', label: 'Plex & apps', icon: 'link', admin: false },
     { id: 'users', label: 'Users', icon: 'users', admin: true },
@@ -25,6 +23,10 @@
     { id: 'updates', label: 'Updates', icon: 'download', admin: true },
     { id: 'about', label: 'About', icon: 'info', admin: false },
   ];
+  // The transmitter and scan moved to DVB inputs → Scan; keep old links working.
+  $effect(() => {
+    if (route.sub === 'transmitter') navigate('tuners/scan');
+  });
   const available = $derived(sections.filter((section) => !section.admin || isAdmin()));
   const current = $derived(available.find((section) => section.id === route.sub) ?? available[0]);
 </script>
@@ -45,7 +47,6 @@
   </nav>
   <div class="content">
     {#if current.id === 'general'}<General />
-    {:else if current.id === 'transmitter'}<Transmitter />
     {:else if current.id === 'guide'}<GuideData />
     {:else if current.id === 'plex'}<Plex />
     {:else if current.id === 'users'}<Users />

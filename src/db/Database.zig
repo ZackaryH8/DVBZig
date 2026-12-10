@@ -11,6 +11,7 @@ const settings = @import("settings.zig");
 const playlists = @import("playlists.zig");
 const sessions = @import("sessions.zig");
 const backup = @import("backup.zig");
+const scan_targets = @import("scan_targets.zig");
 
 const Database = @This();
 
@@ -54,6 +55,14 @@ pub const adoptTunerPin = tuners.adoptTunerPin;
 pub const listTunerModes = tuners.listTunerModes;
 pub const setTunerMode = tuners.setTunerMode;
 pub const listTunerPorts = tuners.listTunerPorts;
+pub const ManualMultiplex = scan_targets.ManualMultiplex;
+pub const listManualMultiplexes = scan_targets.listManualMultiplexes;
+pub const addManualMultiplex = scan_targets.addManualMultiplex;
+pub const removeManualMultiplex = scan_targets.removeManualMultiplex;
+pub const listDisabledScanTargets = scan_targets.listDisabledScanTargets;
+pub const setScanTargetDisabled = scan_targets.setScanTargetDisabled;
+pub const listTunerSystems = scan_targets.listTunerSystems;
+pub const setTunerSystems = scan_targets.setTunerSystems;
 pub const saveTunerPorts = tuners.saveTunerPorts;
 pub const tunerLingerSeconds = settings.tunerLingerSeconds;
 pub const setTunerLingerSeconds = settings.setTunerLingerSeconds;

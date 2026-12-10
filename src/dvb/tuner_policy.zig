@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const Text = @import("frontend.zig").Text;
+const uapi = @import("uapi.zig");
 
 pub const Mode = enum {
     /// Used when needed, and free to other programs while idle.
@@ -50,6 +51,64 @@ pub fn set(io: std.Io, key: []const u8, mode: Mode) bool {
     entry.key.set(key);
     entry.mode = mode;
     return true;
+}
+
+/// Which delivery systems DVBZig may use a tuner for, whatever else the
+/// hardware supports. A restricted tuner is never offered a multiplex of
+/// another system: not for viewing, scanning or guide collection.
+pub const Systems = enum {
+    all,
+    @"DVB-T",
+    @"DVB-T2",
+
+    pub fn allows(self: Systems, delivery_system: u8) bool {
+        return switch (self) {
+            .all => true,
+            .@"DVB-T" => delivery_system == uapi.sys_dvbt,
+            .@"DVB-T2" => delivery_system == uapi.sys_dvbt2,
+        };
+    }
+};
+
+const SystemsEntry = struct { key: Text = .{}, systems: Systems = .all };
+var systems_entries: [max_entries]SystemsEntry = @splat(.{});
+
+pub fn systemsOf(io: std.Io, key: []const u8) Systems {
+    mutex.lockUncancelable(io);
+    defer mutex.unlock(io);
+    for (&systems_entries) |*entry| if (entry.systems != .all and std.mem.eql(u8, entry.key.slice(), key)) return entry.systems;
+    return .all;
+}
+
+/// Returns false when too many tuners already have a restriction.
+pub fn setSystems(io: std.Io, key: []const u8, systems: Systems) bool {
+    mutex.lockUncancelable(io);
+    defer mutex.unlock(io);
+    var free: ?*SystemsEntry = null;
+    for (&systems_entries) |*entry| {
+        if (entry.systems == .all) {
+            if (free == null) free = entry;
+        } else if (std.mem.eql(u8, entry.key.slice(), key)) {
+            entry.systems = systems;
+            return true;
+        }
+    }
+    if (systems == .all) return true;
+    const entry = free orelse return false;
+    entry.key.set(key);
+    entry.systems = systems;
+    return true;
+}
+
+test "a tuner may use every system until it is restricted" {
+    const io = std.testing.io;
+    try std.testing.expectEqual(Systems.all, systemsOf(io, "test:s"));
+    try std.testing.expect(setSystems(io, "test:s", .@"DVB-T"));
+    try std.testing.expectEqual(Systems.@"DVB-T", systemsOf(io, "test:s"));
+    try std.testing.expect(Systems.@"DVB-T".allows(uapi.sys_dvbt));
+    try std.testing.expect(!Systems.@"DVB-T".allows(uapi.sys_dvbt2));
+    try std.testing.expect(setSystems(io, "test:s", .all));
+    try std.testing.expectEqual(Systems.all, systemsOf(io, "test:s"));
 }
 
 test "a tuner is shared until it is given another mode" {

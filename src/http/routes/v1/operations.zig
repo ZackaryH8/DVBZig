@@ -59,13 +59,14 @@ fn snapshot(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
         }
         if (frontend.desired_pin) warm += 1;
         if (frontend.holding_frontend) allocated += 1;
-        try writer.print("{{\"adapter_index\":{d},\"frontend_index\":{d},\"present\":{s},\"scan_eligible\":{s},\"in_use_elsewhere\":{s},\"mode\":\"{t}\",\"hold\":\"{t}\",\"state\":", .{
+        try writer.print("{{\"adapter_index\":{d},\"frontend_index\":{d},\"present\":{s},\"scan_eligible\":{s},\"in_use_elsewhere\":{s},\"mode\":\"{t}\",\"systems\":\"{t}\",\"hold\":\"{t}\",\"state\":", .{
             frontend.adapter_index,
             frontend.frontend_index,
             if (frontend.present) "true" else "false",
             if (frontend.scan_eligible) "true" else "false",
             if (frontend.in_use_elsewhere) "true" else "false",
             frontend.mode,
+            frontend.systems,
             frontend.hold,
         });
         try render.writeString(writer, @tagName(frontend.state));

@@ -619,6 +619,98 @@ code {
   text-align: right;
 }
 
+/* Dense configuration grids: one row per object, controls inline. */
+.table.dense {
+  font-size: 0.86rem;
+}
+.table.dense th {
+  padding: 6px var(--space-2);
+  white-space: nowrap;
+}
+.table.dense td {
+  padding: 5px var(--space-2);
+}
+.table.dense th:first-child,
+.table.dense td:first-child {
+  padding-left: var(--space-3);
+}
+.table.dense th.sortable {
+  cursor: pointer;
+  user-select: none;
+}
+.table.dense th.sortable:hover {
+  color: var(--text);
+}
+.table .check {
+  width: 1%;
+  text-align: center;
+}
+.table .check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  vertical-align: middle;
+}
+.table .check input:disabled {
+  cursor: default;
+}
+.table tr.off td {
+  color: var(--text-3);
+}
+.table tr.expanded td {
+  background: var(--surface-2);
+}
+.select-sm,
+.input-sm {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.84rem;
+}
+.select-sm:disabled,
+.input-sm:disabled {
+  background: var(--surface-2);
+  color: var(--text-3);
+}
+
+/* Tabs that are links, so each tab has its own address. */
+.tabs {
+  display: flex;
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: var(--space-4);
+  overflow-x: auto;
+}
+.tabs a {
+  padding: 8px var(--space-3);
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-2);
+  font-weight: 550;
+  font-size: 0.92rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.tabs a:hover {
+  color: var(--text);
+}
+.tabs a.active {
+  color: var(--accent-text);
+  border-bottom-color: var(--accent);
+}
+.tabs a span {
+  margin-left: 6px;
+  color: var(--text-3);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---- definition lists ---------------------------------------------- */
 
 .facts {

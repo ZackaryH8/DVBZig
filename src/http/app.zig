@@ -244,6 +244,15 @@ pub const App = struct {
             const mode = std.meta.stringToEnum(dvb.TunerMode, item.mode) orelse continue;
             if (!dvb.tuner_policy.set(io, item.tuner_key, mode)) log.warn("too many tuners have a mode; {s} is left shared", .{item.tuner_key});
         }
+        const restrictions = try app.db.listTunerSystems();
+        defer {
+            for (restrictions) |item| item.deinit(allocator);
+            allocator.free(restrictions);
+        }
+        for (restrictions) |item| {
+            const systems = std.meta.stringToEnum(dvb.TunerSystems, item.systems) orelse continue;
+            if (!dvb.tuner_policy.setSystems(io, item.tuner_key, systems)) log.warn("too many tuners have a restriction; {s} is left unrestricted", .{item.tuner_key});
+        }
         const ports = try app.db.listTunerPorts();
         defer {
             for (ports) |item| item.deinit(allocator);

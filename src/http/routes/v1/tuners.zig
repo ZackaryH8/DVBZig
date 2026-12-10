@@ -23,6 +23,7 @@ pub fn register(router: anytype) void {
     router.put("/tuners/:tuner_index/pin", setTunerPin, .{});
     router.delete("/tuners/:tuner_index/pin", clearTunerPin, .{});
     router.put("/tuners/:adapter_index/:frontend_index/mode", setMode, .{});
+    router.put("/tuners/:adapter_index/:frontend_index/systems", setSystems, .{});
     router.put("/tuner-linger", setLinger, .{});
     router.get("/tuner-signal-history", signalHistory, .{});
 }
@@ -297,6 +298,42 @@ fn setMode(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
     app.muxes.reconcile(&app.mux_streams);
     var out = std.Io.Writer.Allocating.init(res.arena);
     try out.writer.print("{{\"mode\":\"{t}\"}}", .{mode});
+    reply.json(res, 200, out.written());
+}
+
+const SystemsRequest = struct { systems: []const u8 };
+
+/// Limit a tuner to DVB-T or DVB-T2, or lift the limit with "all". Viewers
+/// already on a mux of the other system keep watching.
+fn setSystems(app: *App, req: *httpz.Request, res: *httpz.Response) !void {
+    const session = guard.requireAdmin(app, req, res) orelse return;
+    const adapter_index = parseAdapterIndex(req, res) orelse return;
+    const frontend_index = parseFrontendIndex(req, res) orelse return;
+    const payload = (req.json(SystemsRequest) catch null) orelse {
+        reply.json(res, 400, "{\"error\":\"systems must be all, DVB-T or DVB-T2\"}");
+        return;
+    };
+    const systems = std.meta.stringToEnum(dvb.TunerSystems, payload.systems) orelse {
+        reply.json(res, 400, "{\"error\":\"systems must be all, DVB-T or DVB-T2\"}");
+        return;
+    };
+    const frontend = app.tuners.snapshot(adapter_index, frontend_index);
+    if (!frontend.present) {
+        reply.json(res, 404, "{\"error\":\"DVB frontend was not detected\"}");
+        return;
+    }
+    const key = frontend.key.slice();
+    try app.db.setTunerSystems(key, if (systems == .all) null else @tagName(systems));
+    if (!dvb.tuner_policy.setSystems(app.io, key, systems)) {
+        try app.db.setTunerSystems(key, null);
+        reply.json(res, 409, "{\"error\":\"too many tuners have a restriction set\"}");
+        return;
+    }
+    log.info("{s} limited adapter{d}/frontend{d} ({s}) to {t}", .{ session.userName(), adapter_index, frontend_index, key, systems });
+    app.devices.refreshNow();
+    app.muxes.reconcile(&app.mux_streams);
+    var out = std.Io.Writer.Allocating.init(res.arena);
+    try out.writer.print("{{\"systems\":\"{t}\"}}", .{systems});
     reply.json(res, 200, out.written());
 }
 

@@ -33,6 +33,7 @@ pub const Manager = struct {
         dvbt2: bool = false,
         in_use_elsewhere: bool = false,
         mode: dvb.TunerMode = .shared,
+        systems: dvb.TunerSystems = .all,
         key: dvb.Text = .{},
     };
 
@@ -56,6 +57,7 @@ pub const Manager = struct {
         dvbt: bool = false,
         dvbt2: bool = false,
         mode: dvb.TunerMode = .shared,
+        systems: dvb.TunerSystems = .all,
         /// Which physical tuner is here; empty while there is none.
         key: dvb.Text = .{},
         owner: Owner = .idle,
@@ -110,6 +112,7 @@ pub const Manager = struct {
                 slot.dvbt = dvb.frontendSupports(frontend, dvb.sys_dvbt);
                 slot.dvbt2 = dvb.frontendSupports(frontend, dvb.sys_dvbt2);
                 slot.mode = frontend.mode;
+                slot.systems = frontend.systems;
                 slot.key = frontend.key;
                 slot.has_demux = frontend.has_demux;
                 slot.has_dvr = frontend.has_dvr;
@@ -222,6 +225,7 @@ pub const Manager = struct {
             .dvbt2 = frontend.dvbt2,
             .in_use_elsewhere = frontend.in_use_elsewhere,
             .mode = frontend.mode,
+            .systems = frontend.systems,
             .key = frontend.key,
         };
     }

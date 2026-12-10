@@ -8,16 +8,130 @@ const dvb = @import("../dvb.zig");
 const transmitters = @import("../dvb/uk_transmitters.zig");
 const mux_control = @import("mux_manager.zig");
 
-/// The operator's transmitter selection, resolved to tuning targets. The
-/// connection is passed in rather than reached through the HTTP application:
-/// the scheduler runs on its own thread and owns its own connection.
+/// The operator's transmitter selection and hand-added muxes, resolved to
+/// tuning targets, without the ones switched off. Everything that decides
+/// whether a service can be scanned, tuned or published goes through this,
+/// so a switched-off mux is gone everywhere at once. The connection is passed
+/// in rather than reached through the HTTP application: the scheduler runs on
+/// its own thread and owns its own connection.
 pub fn selectedPlan(db: database.Database) !dvb.ScanPlan {
+    const entries = try planEntries(db);
+    var plan = dvb.ScanPlan{};
+    for (entries.slice()) |entry| if (entry.enabled) try plan.appendUnique(entry.target);
+    return plan;
+}
+
+pub const PlanEntry = struct {
+    target: dvb.ScanTarget,
+    /// Set for a mux added by hand.
+    manual_id: ?u32 = null,
+    enabled: bool = true,
+};
+
+pub const PlanEntries = struct {
+    values: [dvb.max_scan_targets]PlanEntry = undefined,
+    len: u8 = 0,
+
+    pub fn slice(self: *const PlanEntries) []const PlanEntry {
+        return self.values[0..self.len];
+    }
+};
+
+/// Every target the operator has configured, switched off or not, in plan
+/// order: the first site, the second, then muxes added by hand.
+pub fn planEntries(db: database.Database) !PlanEntries {
     const preferences = try db.appSettings();
     defer preferences.deinit(db.allocator);
-    var plan = dvb.ScanPlan{};
-    if (preferences.transmitter_site_one_key) |key| try transmitters.appendSiteTargets(&plan, key);
-    if (preferences.transmitter_site_two_key) |key| try transmitters.appendSiteTargets(&plan, key);
-    return plan;
+    var sites = dvb.ScanPlan{};
+    if (preferences.transmitter_site_one_key) |key| try transmitters.appendSiteTargets(&sites, key);
+    if (preferences.transmitter_site_two_key) |key| try transmitters.appendSiteTargets(&sites, key);
+
+    const disabled = try db.listDisabledScanTargets();
+    defer {
+        for (disabled) |item| item.deinit(db.allocator);
+        db.allocator.free(disabled);
+    }
+    const manual = try db.listManualMultiplexes();
+    defer {
+        for (manual) |item| item.deinit(db.allocator);
+        db.allocator.free(manual);
+    }
+
+    var entries = PlanEntries{};
+    for (sites.slice()) |target| {
+        entries.values[entries.len] = .{ .target = target, .enabled = !isDisabled(disabled, target) };
+        entries.len += 1;
+    }
+    for (manual) |item| {
+        const target = manualTarget(item) orelse continue;
+        var duplicate = false;
+        for (entries.slice()) |entry| {
+            if (entry.target.frequency_hz == target.frequency_hz and entry.target.delivery_system == target.delivery_system) duplicate = true;
+        }
+        if (duplicate) continue;
+        if (entries.len == entries.values.len) {
+            log.warn("the scan plan is full; the mux at {d} Hz added by hand is left out", .{item.frequency_hz});
+            break;
+        }
+        entries.values[entries.len] = .{ .target = target, .manual_id = item.id, .enabled = !isDisabled(disabled, target) };
+        entries.len += 1;
+    }
+    return entries;
+}
+
+fn isDisabled(disabled: []const database.scan_targets.ScanTargetKey, target: dvb.ScanTarget) bool {
+    for (disabled) |item| {
+        if (item.frequency_hz == target.frequency_hz and std.mem.eql(u8, item.delivery_system, dvb.deliverySystemName(target.delivery_system))) return true;
+    }
+    return false;
+}
+
+/// UK UHF channel names, so a hand-added mux gets the same kind of label as
+/// the transmitter table's. Labels must be static: plans are copied by value
+/// between threads.
+const uhf_labels = blk: {
+    @setEvalBranchQuota(100_000);
+    var labels: [49][]const u8 = undefined;
+    for (&labels, 21..) |*label, number| label.* = std.fmt.comptimePrint("C{d}", .{number});
+    break :blk labels;
+};
+
+pub fn manualLabel(frequency_hz: u32) []const u8 {
+    // UK UHF channel N is centred on 306 + 8N MHz; offsets of 167 kHz exist.
+    if (frequency_hz < 470_000_000 or frequency_hz > 862_000_000) return "Manual";
+    const number = (frequency_hz - 306_000_000 + 4_000_000) / 8_000_000;
+    if (number < 21 or number > 69) return "Manual";
+    const centre: i64 = 306_000_000 + @as(i64, number) * 8_000_000;
+    if (@abs(@as(i64, frequency_hz) - centre) > 200_000) return "Manual";
+    return uhf_labels[number - 21];
+}
+
+fn manualTarget(item: database.ManualMultiplex) ?dvb.ScanTarget {
+    const system: u8 = if (std.mem.eql(u8, item.delivery_system, "DVB-T"))
+        dvb.sys_dvbt
+    else if (std.mem.eql(u8, item.delivery_system, "DVB-T2"))
+        dvb.sys_dvbt2
+    else
+        return null;
+    return .{
+        .label = manualLabel(item.frequency_hz),
+        .frequency_hz = item.frequency_hz,
+        .bandwidth_hz = item.bandwidth_hz,
+        .delivery_system = system,
+        .code_rate_hp = dvb.uapi.fec_auto,
+        .modulation = dvb.uapi.qam_auto,
+        .transmission_mode = dvb.uapi.transmission_mode_auto,
+        .guard_interval = dvb.uapi.guard_interval_auto,
+        .stream_id = if (system == dvb.sys_dvbt2) item.plp_id else null,
+    };
+}
+
+test "hand-added muxes are labelled with their UHF channel" {
+    try std.testing.expectEqualStrings("C22", manualLabel(482_000_000));
+    try std.testing.expectEqualStrings("C21", manualLabel(474_167_000));
+    try std.testing.expectEqualStrings("C69", manualLabel(858_000_000));
+    try std.testing.expectEqualStrings("Manual", manualLabel(485_000_000));
+    try std.testing.expectEqualStrings("Manual", manualLabel(200_000_000));
 }
 
 pub const Status = enum { idle, running, complete, cancelled, failed };

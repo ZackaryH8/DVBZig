@@ -17,6 +17,7 @@ pub const epg = @import("db/epg.zig");
 pub const playlists = @import("db/playlists.zig");
 pub const tuners = @import("db/tuners.zig");
 pub const backup = @import("db/backup.zig");
+pub const scan_targets = @import("db/scan_targets.zig");
 const test_fixtures = @import("db/test_fixtures.zig");
 pub const Database = @import("db/Database.zig");
 
@@ -41,6 +42,7 @@ pub const CatalogueCounts = catalogue.CatalogueCounts;
 pub const SignalSampleInput = tuners.SignalSampleInput;
 pub const SignalSample = tuners.SignalSample;
 pub const TunerPin = tuners.TunerPin;
+pub const ManualMultiplex = scan_targets.ManualMultiplex;
 pub const EpgSource = epg.EpgSource;
 pub const EpgProgramme = epg.EpgProgramme;
 
@@ -56,6 +58,7 @@ test {
     _ = playlists;
     _ = tuners;
     _ = backup;
+    _ = scan_targets;
     _ = test_fixtures;
     _ = Database;
 }
