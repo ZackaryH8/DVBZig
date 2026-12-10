@@ -4,12 +4,14 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.Display;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -54,6 +56,9 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
     private static final int REQUEST_INSTALL = 2;
     /** How long OK or BACK must be held to count as a hold rather than a press. */
     private static final long HOLD_MS = 600;
+    /** The last channel's frame rate, so the display can be set as the app opens. */
+    private static final String DISPLAY_PREFS = "display";
+    private static final String FRAME_RATE = "frameRate";
 
     private static final String BRIDGE_SCRIPT = "(() => {\n"
             + "  if (window.dvbzigTV || !window.DVBZigAndroid) return;\n"
@@ -75,7 +80,7 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
             + "      platform: 'android-tv',\n"
             + "      videoPlane: { present: true, positionable: true, background: true },\n"
             + "      pip: true,\n"
-            + "      audioTracks: false,\n"
+            + "      audioTracks: true,\n"
             + "      subtitles: true,\n"
             + "      remote: { guide: 'Hold OK', home: 'Hold BACK', colourKeys: false, infoKey: false, keyboard: 'Press OK to type' },\n"
             + "    },\n"
@@ -83,6 +88,7 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
             + "    stop: () => { post({ type: 'stop' }); return Promise.resolve(); },\n"
             + "    setVideoRect: (rect) => { post({ type: 'video-rect', rect }); return Promise.resolve(); },\n"
             + "    setSubtitles: (enabled) => { post({ type: 'subtitles', enabled: Boolean(enabled) }); return Promise.resolve(); },\n"
+            + "    setAudioDescription: (enabled) => { post({ type: 'audio-description', enabled: Boolean(enabled) }); return Promise.resolve(); },\n"
             + "    openHostSettings: () => { post({ type: 'host-settings' }); return Promise.resolve(); },\n"
             + "    signedIn: () => { post({ type: 'signed-in' }); return Promise.resolve(); },\n"
             + "    appUpdates: {\n"
@@ -136,6 +142,10 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
         buildViews();
         player = new TvPlayer(this, video, this);
         updater = Updater.get(this);
+        // Switch the refresh rate now, while the app is opening, rather than
+        // blanking the screen a moment after the first channel starts.
+        float lastRate = getSharedPreferences(DISPLAY_PREFS, Context.MODE_PRIVATE).getFloat(FRAME_RATE, 0f);
+        if (lastRate > 0) matchDisplay(lastRate);
 
         String requested = Server.normalise(getIntent().getStringExtra(EXTRA_SERVER));
         if (requested != null) Server.save(this, requested);
@@ -378,6 +388,9 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
             case "subtitles":
                 player.setSubtitles(message.optBoolean("enabled"));
                 return;
+            case "audio-description":
+                player.setAudioDescription(message.optBoolean("enabled"));
+                return;
             case "host-settings":
                 openSetup(null);
                 return;
@@ -474,6 +487,41 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
         emit(state, error);
+    }
+
+    @Override
+    public void onFrameRate(double framesPerSecond) {
+        SharedPreferences prefs = getSharedPreferences(DISPLAY_PREFS, Context.MODE_PRIVATE);
+        if (prefs.getFloat(FRAME_RATE, 0f) != (float) framesPerSecond) {
+            prefs.edit().putFloat(FRAME_RATE, (float) framesPerSecond).apply();
+        }
+        matchDisplay(framesPerSecond);
+    }
+
+    /**
+     * Ask for the refresh rate that suits the broadcast, at the resolution the
+     * TV is already using. Android puts the display back when the app leaves
+     * the screen.
+     */
+    private void matchDisplay(double framesPerSecond) {
+        Display display = getWindowManager().getDefaultDisplay();
+        if (display == null) return;
+        Display.Mode current = display.getMode();
+        Display.Mode[] supported = display.getSupportedModes();
+        DisplayRate.Mode[] modes = new DisplayRate.Mode[supported.length];
+        for (int i = 0; i < supported.length; i++) modes[i] = mode(supported[i]);
+        int id = DisplayRate.choose(mode(current), modes, framesPerSecond);
+        if (id < 0) return;
+        WindowManager.LayoutParams params = getWindow().getAttributes();
+        if (params.preferredDisplayModeId == id) return;
+        Log.i(TAG, String.format(java.util.Locale.ROOT, "%.3f fps: asking for display mode %d instead of %d (%.3f Hz)",
+                framesPerSecond, id, current.getModeId(), current.getRefreshRate()));
+        params.preferredDisplayModeId = id;
+        getWindow().setAttributes(params);
+    }
+
+    private static DisplayRate.Mode mode(Display.Mode mode) {
+        return new DisplayRate.Mode(mode.getModeId(), mode.getPhysicalWidth(), mode.getPhysicalHeight(), mode.getRefreshRate());
     }
 
     private void emit(String state, String error) {

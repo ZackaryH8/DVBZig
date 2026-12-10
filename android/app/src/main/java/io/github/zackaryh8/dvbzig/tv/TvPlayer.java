@@ -23,7 +23,6 @@ import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener;
-import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.ui.PlayerView;
 
@@ -43,11 +42,15 @@ final class TvPlayer {
     interface Listener {
         /** One of the bridge states: tuning, playing, buffering, paused, ended, idle, error. */
         void onState(String state, String error);
+
+        /** The channel's pictures come at this many a second (25 or 50 on Freeview). Main thread. */
+        void onFrameRate(double framesPerSecond);
     }
 
     private static final String USER_AGENT = "DVBZigTV-Android/" + BuildConfigInfo.VERSION;
 
     private final ExoPlayer player;
+    private final AudioDescription description;
     private final DefaultHttpDataSource.Factory http;
     private final Listener listener;
     private boolean started;
@@ -76,6 +79,21 @@ final class TvPlayer {
     private long lastReleaseNs;
     private int steadyFrames;
 
+    /*
+     * The frame rate, measured from the pictures' timestamps: TS streams do not
+     * state it in a way Media3 reads. Once per channel.
+     */
+    /** Evenly spaced frames needed to call the rate (~1 s at 25 fps). */
+    private static final int RATE_FRAMES = 24;
+    /** How far apart two frame intervals may be and still count as even. */
+    private static final long RATE_JITTER_US = 2000;
+    private volatile boolean measureRate;
+    private volatile boolean resetRate;
+    // Playback thread only.
+    private long lastFrameUs = C.TIME_UNSET;
+    private long intervalSumUs;
+    private int intervals;
+
     TvPlayer(Context context, PlayerView view, Listener listener) {
         this.listener = listener;
         http = new DefaultHttpDataSource.Factory()
@@ -85,17 +103,19 @@ final class TvPlayer {
                 .setReadTimeoutMs(20000)
                 .setAllowCrossProtocolRedirects(false);
 
+        // Audio description needs its own decoding and mixing; see AudioDescription.
+        description = new AudioDescription(context);
+
         // Start on the keyframe DVBZig primes the stream with, even when the
         // broadcaster does not mark it as an IDR picture. Waiting for a true
         // IDR did not stop the start-up blockiness, so the cover below hides
         // it instead and the channel change stays quick.
-        DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
-                .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
-                        | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS);
+        int tsFlags = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+                | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS;
 
         // Platform decoders first; FFmpeg covers MPEG-1 Layer II (SD channels)
         // and anything else the device cannot decode itself.
-        DefaultRenderersFactory renderers = new DefaultRenderersFactory(context)
+        DefaultRenderersFactory renderers = description.renderers()
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                 .setEnableDecoderFallback(true);
 
@@ -107,7 +127,8 @@ final class TvPlayer {
                 .build();
 
         player = new ExoPlayer.Builder(context, renderers)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(http, extractors))
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(http, description.extractors(tsFlags)))
+                .setTrackSelector(description.trackSelector())
                 .setLoadControl(load)
                 .setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)
@@ -170,6 +191,7 @@ final class TvPlayer {
 
     /** Runs on the playback thread for every frame sent to the screen. */
     private final VideoFrameMetadataListener cadence = (presentationTimeUs, releaseTimeNs, format, mediaFormat) -> {
+        if (measureRate) measureRate(presentationTimeUs);
         if (!covering) return;
         if (resetCadence) {
             resetCadence = false;
@@ -186,11 +208,39 @@ final class TvPlayer {
         if (++steadyFrames == STEADY_FRAMES) main.post(reveal);
     };
 
+    /** Runs on the playback thread for every frame sent to the screen. */
+    private void measureRate(long frameUs) {
+        if (resetRate) {
+            resetRate = false;
+            lastFrameUs = C.TIME_UNSET;
+            intervals = 0;
+            intervalSumUs = 0;
+        }
+        long interval = lastFrameUs == C.TIME_UNSET ? 0 : frameUs - lastFrameUs;
+        lastFrameUs = frameUs;
+        // Above 200 fps or below 10 fps is a jump in the stream, not a rate.
+        boolean even = interval > 5000 && interval < 100_000
+                && (intervals == 0 || Math.abs(interval - intervalSumUs / intervals) <= RATE_JITTER_US);
+        if (!even) {
+            intervals = 0;
+            intervalSumUs = 0;
+            if (interval <= 5000 || interval >= 100_000) return;
+        }
+        intervalSumUs += interval;
+        if (++intervals < RATE_FRAMES) return;
+        measureRate = false;
+        double rate = DisplayRate.frameRate((double) intervalSumUs / intervals);
+        if (rate > 0) main.post(() -> listener.onFrameRate(rate));
+    }
+
     void play(String url, String cookie) {
         http.setDefaultRequestProperties(cookie == null || cookie.isEmpty()
                 ? Collections.emptyMap()
                 : Collections.singletonMap("Cookie", cookie));
         started = false;
+        description.newStream();
+        resetRate = true;
+        measureRate = true;
         setCovered(true);
         listener.onState("tuning", null);
         // Replacing the item goes straight from the old channel to buffering
@@ -205,6 +255,11 @@ final class TvPlayer {
         setCovered(false);
         player.stop();
         player.clearMediaItems();
+    }
+
+    /** Mix in the audio description track when the programme has one. */
+    void setAudioDescription(boolean enabled) {
+        description.setEnabled(enabled);
     }
 
     void setSubtitles(boolean enabled) {

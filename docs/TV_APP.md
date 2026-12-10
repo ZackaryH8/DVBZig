@@ -146,6 +146,21 @@ Build it with `npm run build:tv` in `web/`, then `./gradlew assembleDebug` in
   `FLAG_ALLOW_NON_IDR_KEYFRAMES` and `FLAG_DETECT_ACCESS_UNITS` and a short
   buffer for quick channel changes. Platform decoders come first, with
   Media3's FFmpeg extension for MPEG-1 Layer II and anything else missing.
+- **Refresh rate:** the app measures each channel's frame rate from its
+  picture timestamps and asks Android for a display mode at the same
+  resolution whose refresh rate is a whole multiple of it, at least 47 Hz:
+  50 Hz for Freeview on a TV left at 59.94 Hz. The resolution never changes,
+  so the UI stays sharp. The rate is remembered, so later the switch happens
+  while the app opens, not after the first channel starts; Android puts the
+  display back when the app leaves the screen.
+- **Audio description:** the extractor marks described tracks (ISO 639
+  audio_type 3, or a supplementary_audio_descriptor) and notes the fade
+  level in each description packet. While description is on, an extra
+  renderer decodes that track into a mixer, and the main sound's sink mixes
+  it in by timestamp, dipping the main sound by the fade level (`AdMixer`,
+  `AudioDescription`). A complete-mix track is mixed the same way with the
+  main sound fully down. The description renderer is never the clock and
+  never holds up playback; if it fails, the programme plays on without it.
 - **Choosing the server** is two steps. Step 1 is the app's own screen: the
   DVBZig servers SSDP finds, as cards, or a typed address, checked with
   `/api/v1/me` before going on. Step 2 is the TV UI's sign-in, loaded as
