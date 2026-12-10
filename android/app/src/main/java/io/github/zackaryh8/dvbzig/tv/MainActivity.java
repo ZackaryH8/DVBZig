@@ -2,6 +2,7 @@ package io.github.zackaryh8.dvbzig.tv;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
@@ -13,8 +14,10 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ServiceWorkerClient;
 import android.webkit.ServiceWorkerController;
 import android.webkit.WebResourceError;
@@ -74,13 +77,14 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
             + "      pip: true,\n"
             + "      audioTracks: false,\n"
             + "      subtitles: true,\n"
-            + "      remote: { guide: 'Hold OK', home: 'Hold BACK', colourKeys: false, infoKey: false },\n"
+            + "      remote: { guide: 'Hold OK', home: 'Hold BACK', colourKeys: false, infoKey: false, keyboard: 'Press OK to type' },\n"
             + "    },\n"
             + "    play: (request) => { post({ type: 'play', request }); return Promise.resolve(); },\n"
             + "    stop: () => { post({ type: 'stop' }); return Promise.resolve(); },\n"
             + "    setVideoRect: (rect) => { post({ type: 'video-rect', rect }); return Promise.resolve(); },\n"
             + "    setSubtitles: (enabled) => { post({ type: 'subtitles', enabled: Boolean(enabled) }); return Promise.resolve(); },\n"
             + "    openHostSettings: () => { post({ type: 'host-settings' }); return Promise.resolve(); },\n"
+            + "    signedIn: () => { post({ type: 'signed-in' }); return Promise.resolve(); },\n"
             + "    appUpdates: {\n"
             + "      check: () => post({ type: 'update-check' }),\n"
             + "      install: () => post({ type: 'update-install' }),\n"
@@ -106,6 +110,12 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
     private boolean subScreen;
     private BundledUi bundled;
     private String origin;
+    /**
+     * {@link #origin} was just picked in setup and is not the default yet:
+     * it becomes the default when someone signs in (setup's step 2, the TV
+     * UI's own sign-in page). Until then BACK there returns to step 1.
+     */
+    private boolean pairing;
     private ScriptHandler bridgeScript;
 
     /** The last channel asked for, replayed when the app comes back to the front. */
@@ -141,6 +151,7 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
         if (requested != null && !requested.equals(origin)) {
             Server.save(this, requested);
             origin = requested;
+            pairing = false;
             load();
         }
     }
@@ -157,7 +168,11 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
         video.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         video.setVisibility(View.INVISIBLE);
         root.addView(video, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        addWebView();
+        setContentView(root);
+    }
 
+    private void addWebView() {
         web = new WebView(this);
         web.setBackgroundColor(Color.TRANSPARENT);
         web.setFocusable(true);
@@ -168,7 +183,21 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
             web.setDefaultFocusHighlightEnabled(false);
         }
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        setContentView(root);
+    }
+
+    /**
+     * Android stopped the page's renderer, usually to free memory on a small
+     * TV box. That WebView can never draw again, so swap in a new one and
+     * load the UI afresh rather than let the app crash.
+     */
+    private void replaceWebView() {
+        if (isFinishing() || isDestroyed()) return;
+        Log.w(TAG, "The web renderer stopped; loading the TV UI again");
+        root.removeView(web);
+        web.destroy();
+        bridgeScript = null; // Belonged to the old WebView.
+        addWebView();
+        if (origin != null) load();
     }
 
     @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
@@ -215,7 +244,14 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (!request.isForMainFrame()) return;
                 pageFailed = true;
-                openSetup(error.getDescription() == null ? "no answer" : error.getDescription().toString());
+                openSetup(pageError(error));
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // Straight away: the old WebView must not be used again.
+                if (view == web) replaceWebView();
+                return true;
             }
 
             @Override
@@ -231,14 +267,36 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
                 }
             });
         }
-        Log.i(TAG, "Loading " + Server.uiUrl(origin));
-        web.loadUrl(Server.uiUrl(origin));
+        String url = Server.uiUrl(origin) + (pairing ? "?pairing=1" : "");
+        Log.i(TAG, "Loading " + url);
+        web.loadUrl(url);
         web.requestFocus();
+    }
+
+    /** The TV UI is bundled, so this is rare: something it needs from the server failed. */
+    private String pageError(WebResourceError error) {
+        Uri server = Uri.parse(origin);
+        String host = server.getHost() == null ? origin : server.getHost();
+        switch (error.getErrorCode()) {
+            case WebViewClient.ERROR_HOST_LOOKUP:
+                return "This TV cannot find a server called " + host + ". Check the name, or use the server's IP address.";
+            case WebViewClient.ERROR_CONNECT:
+                return "DVBZig is not answering at " + host + ". Check that the server is switched on and on the same network as this TV.";
+            case WebViewClient.ERROR_TIMEOUT:
+                return "Nothing answered at " + host + ". Check that the server is switched on and that the address is right.";
+            case WebViewClient.ERROR_FAILED_SSL_HANDSHAKE:
+                return "The secure connection to " + host + " failed. Use the plain http:// address instead.";
+            default:
+                CharSequence description = error.getDescription();
+                return "The TV app could not load from " + host + (description == null ? "." : " (" + description + ").");
+        }
     }
 
     private void openSetup(String error) {
         Intent intent = new Intent(this, SetupActivity.class);
-        if (origin != null) intent.putExtra(SetupActivity.EXTRA_CURRENT, origin);
+        // The default server, not one still being set up.
+        String saved = Server.saved(this);
+        if (saved != null) intent.putExtra(SetupActivity.EXTRA_CURRENT, saved);
         if (error != null) intent.putExtra(SetupActivity.EXTRA_ERROR, error);
         subScreen = true;
         startActivityForResult(intent, REQUEST_SETUP);
@@ -251,10 +309,18 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
         if (requestCode == REQUEST_INSTALL) updater.promptClosed();
         if (requestCode != REQUEST_SETUP) return;
         String chosen = resultCode == RESULT_OK && data != null ? data.getStringExtra(EXTRA_SERVER) : null;
+        String saved = Server.saved(this);
         if (chosen != null) {
-            Server.save(this, chosen);
+            // Step 2 is signing in; the default server stays as it is until then.
+            pairing = !chosen.equals(saved);
             origin = chosen;
             load();
+        } else if (pairing) {
+            // Backed out of setting up: back to the default server, if there is one.
+            pairing = false;
+            origin = saved;
+            if (origin == null) finish();
+            else load();
         } else if (origin == null || pageFailed) {
             finish();
         }
@@ -314,6 +380,13 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
                 return;
             case "host-settings":
                 openSetup(null);
+                return;
+            case "signed-in":
+                if (pairing) {
+                    pairing = false;
+                    Server.save(this, origin);
+                    Log.i(TAG, "Signed in: " + origin + " is now the default server");
+                }
                 return;
             case "update-state":
                 updater.publish();
@@ -531,6 +604,10 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
                 okDown = null;
                 if (okHeld || pressed == null) return true;
                 if (!web.hasFocus()) web.requestFocus();
+                // In a text box OK opens the on-screen keyboard, as it does
+                // everywhere else on Android TV. Focusing a box from script
+                // never shows it, and an Enter would only move on.
+                if (web.onCheckIsTextEditor() && showKeyboard()) return true;
                 super.dispatchKeyEvent(pressed);
                 return super.dispatchKeyEvent(event);
             }
@@ -549,6 +626,11 @@ public final class MainActivity extends Activity implements TvPlayer.Listener, U
         }
         if (!web.hasFocus()) web.requestFocus();
         return super.dispatchKeyEvent(event);
+    }
+
+    private boolean showKeyboard() {
+        InputMethodManager keyboards = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        return keyboards != null && keyboards.showSoftInput(web, 0);
     }
 
     private static boolean held(KeyEvent event) {

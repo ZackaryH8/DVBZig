@@ -27,7 +27,7 @@
 				: rx.playback === 'tuning' || rx.playback === 'buffering'
 					? 'Tuning…'
 					: rx.playback === 'error'
-						? rx.endedByAdmin ? 'Stream ended' : 'No picture'
+						? rx.link.down ? 'No connection' : rx.endedByAdmin ? 'Stream ended' : 'No picture'
 						: 'Press BACK for live TV',
 	);
 </script>

@@ -3,10 +3,10 @@ plugins {
 }
 
 // The TV web UI is bundled into the APK so the app always matches its own
-// host bridge. Build it first with `npm run build:tv` in web/ (build.sh does
-// this). A locally supplied font in fonts/local is not packaged by default:
-// the app fetches it from the server instead, like any other file missing
-// here. `-PbundleLocalFonts` packages it, for a personal APK that is never
+// host bridge. Build it first with `npm run build:tv` in web/. A locally
+// supplied font in fonts/local is not packaged by default: the app fetches
+// it from the server instead, like any other file missing here.
+// `-PbundleLocalFonts` packages it, for a personal APK that is never
 // published.
 def tvDist = file("../../web/dist/tv")
 def bundleLocalFonts = project.hasProperty("bundleLocalFonts")
@@ -20,7 +20,7 @@ def copyTvUi = tasks.register("copyTvUi", Sync) {
     into(tvAssets.map { it.dir("tv") })
     doFirst {
         if (!new File(tvDist, "index.html").exists()) {
-            throw new GradleException("web/dist/tv is missing. Run `npm run build:tv` in web/ first (or android/build.sh).")
+            throw new GradleException("web/dist/tv is missing. Run `npm run build:tv` in web/ first.")
         }
     }
 }

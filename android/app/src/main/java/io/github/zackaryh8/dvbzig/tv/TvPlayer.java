@@ -17,6 +17,7 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -26,7 +27,12 @@ import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.ui.PlayerView;
 
+import org.json.JSONObject;
+
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 
 /**
  * One ExoPlayer for DVBZig's raw broadcast MPEG-TS. No remuxing, no
@@ -131,9 +137,10 @@ final class TvPlayer {
 
             @Override
             public void onPlayerError(PlaybackException error) {
+                boolean wasPlaying = started;
                 started = false;
                 Log.e("DVBZig", "Playback error " + error.getErrorCodeName(), error);
-                listener.onState("error", describe(error));
+                listener.onState("error", describe(error, wasPlaying));
             }
         });
         player.setVideoFrameMetadataListener(cadence);
@@ -250,21 +257,23 @@ final class TvPlayer {
         return "\n" + text;
     }
 
-    private static String describe(PlaybackException error) {
+    private static String describe(PlaybackException error, boolean wasPlaying) {
         switch (error.errorCode) {
             case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED:
+                return wasPlaying ? "Lost the connection to the DVBZig server." : "Cannot reach the DVBZig server.";
             case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT:
-                return "Cannot reach the DVBZig server.";
+                return wasPlaying ? "The DVBZig server stopped sending this channel." : "The DVBZig server did not answer.";
             case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS: {
                 Throwable cause = error.getCause();
-                if (cause instanceof androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
-                    int code = ((androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) cause).responseCode;
-                    if (code == 401 || code == 403) return "DVBZig refused the stream. Try signing in again.";
-                    if (code == 503) return "No tuner is free for this channel.";
-                    return "DVBZig answered HTTP " + code + " for this channel.";
+                if (cause instanceof HttpDataSource.InvalidResponseCodeException) {
+                    HttpDataSource.InvalidResponseCodeException refused = (HttpDataSource.InvalidResponseCodeException) cause;
+                    return ConnectionProblem.forStream(refused.responseCode,
+                            header(refused.headerFields, "X-HDHomeRun-Error"), serverError(refused.responseBody));
                 }
                 return "DVBZig refused this channel.";
             }
+            case PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE:
+                return "The server sent something other than a TV stream. Check the DVBZig address.";
             case PlaybackException.ERROR_CODE_DECODER_INIT_FAILED:
             case PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED:
             case PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES:
@@ -273,6 +282,27 @@ final class TvPlayer {
                 return "The broadcast stream was damaged. Check the signal.";
             default:
                 return "Playback stopped: " + error.getErrorCodeName() + cause(error);
+        }
+    }
+
+    private static String header(Map<String, List<String>> headers, String name) {
+        if (headers == null) return "";
+        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+            if (entry.getKey() == null || !entry.getKey().equalsIgnoreCase(name)) continue;
+            List<String> values = entry.getValue();
+            return values == null || values.isEmpty() || values.get(0) == null ? "" : values.get(0).trim();
+        }
+        return "";
+    }
+
+    /** The sentence in DVBZig's JSON error body, or null when there is none. */
+    private static String serverError(byte[] body) {
+        if (body == null || body.length == 0 || body.length > 16 * 1024) return null;
+        try {
+            String said = new JSONObject(new String(body, StandardCharsets.UTF_8)).optString("error", "");
+            return said.isEmpty() ? null : said;
+        } catch (Exception notJson) {
+            return null;
         }
     }
 }

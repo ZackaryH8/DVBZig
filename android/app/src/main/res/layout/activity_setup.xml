@@ -1,103 +1,200 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- Step 1 of setting up: choose a DVBZig server. Step 2, signing in, is
+     the TV UI's own sign-in page. Colours are the TV UI's Standard look. -->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/setup_backdrop"
-    android:orientation="vertical"
-    android:paddingStart="64dp"
-    android:paddingTop="40dp"
-    android:paddingEnd="64dp"
-    android:paddingBottom="32dp">
-
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="@string/app_name"
-        android:textColor="#A8D4FF"
-        android:textSize="18sp"
-        android:textStyle="bold" />
-
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:text="@string/setup_title"
-        android:textColor="#FFFFFF"
-        android:textSize="30sp" />
-
-    <TextView
-        android:id="@+id/status"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:text="@string/setup_searching"
-        android:textColor="#D6E8FF"
-        android:textSize="16sp" />
-
-    <LinearLayout
-        android:id="@+id/servers"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:orientation="vertical" />
-
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="20dp"
-        android:labelFor="@+id/address"
-        android:text="@string/setup_address_label"
-        android:textColor="#FFFFFF"
-        android:textSize="16sp" />
+    android:fillViewport="true"
+    android:scrollbars="none">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:orientation="horizontal">
+        android:orientation="vertical"
+        android:paddingStart="64dp"
+        android:paddingTop="28dp"
+        android:paddingEnd="64dp"
+        android:paddingBottom="32dp">
 
-        <EditText
-            android:id="@+id/address"
-            android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_weight="1"
-            android:background="@drawable/setup_field"
-            android:hint="@string/setup_address_hint"
-            android:imeOptions="actionGo"
-            android:importantForAutofill="no"
-            android:inputType="textUri"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:singleLine="true"
-            android:textColor="#FFFFFF"
-            android:textColorHint="#7FA6D6"
-            android:textSize="18sp" />
-
-        <Button
-            android:id="@+id/connect"
+        <TextView
             android:layout_width="wrap_content"
-            android:layout_height="48dp"
-            android:layout_marginStart="12dp"
-            android:background="@drawable/setup_button"
-            android:minWidth="140dp"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:text="@string/setup_connect"
-            android:textAllCaps="false"
-            android:textColor="@color/setup_button_text"
-            android:textSize="18sp" />
+            android:layout_height="wrap_content"
+            android:text="@string/app_name"
+            android:textColor="#5B8DEF"
+            android:textSize="18sp"
+            android:textStyle="bold" />
 
-        <Button
-            android:id="@+id/rescan"
+        <TextView
+            android:id="@+id/title"
             android:layout_width="wrap_content"
-            android:layout_height="48dp"
-            android:layout_marginStart="12dp"
-            android:background="@drawable/setup_button"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:text="@string/setup_search_again"
-            android:textAllCaps="false"
-            android:textColor="@color/setup_button_text"
-            android:textSize="18sp" />
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="@string/setup_title_first"
+            android:textColor="#F3F5F8"
+            android:textSize="32sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:gravity="center_vertical"
+            android:importantForAccessibility="no"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:background="@drawable/setup_step_now"
+                android:gravity="center"
+                android:text="1"
+                android:textColor="#14181E"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="@string/setup_step_choose"
+                android:textColor="#F3F5F8"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="40dp"
+                android:layout_height="1dp"
+                android:layout_marginStart="16dp"
+                android:layout_marginEnd="16dp"
+                android:background="#353E4B" />
+
+            <TextView
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:background="@drawable/setup_step_next"
+                android:gravity="center"
+                android:text="2"
+                android:textColor="#8D97A5"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="@string/setup_step_sign_in"
+                android:textColor="#8D97A5"
+                android:textSize="16sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="center_vertical"
+            android:minHeight="28dp"
+            android:orientation="horizontal">
+
+            <ProgressBar
+                android:id="@+id/progress"
+                style="?android:attr/progressBarStyleSmall"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:layout_marginEnd="12dp"
+                android:indeterminateTint="#5B8DEF"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/status"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:accessibilityLiveRegion="polite"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/setup_searching"
+                android:textColor="@color/setup_status"
+                android:textSize="17sp" />
+        </LinearLayout>
+
+        <!-- Server cards, three to a row, added by SetupActivity. -->
+        <LinearLayout
+            android:id="@+id/servers"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:layout_marginStart="-6dp"
+            android:layout_marginEnd="-6dp"
+            android:orientation="vertical" />
+
+        <TextView
+            android:id="@+id/address_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:labelFor="@+id/address"
+            android:text="@string/setup_address_label"
+            android:textColor="#AEB8C6"
+            android:textSize="16sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/address"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:background="@drawable/setup_field"
+                android:hint="@string/setup_address_hint"
+                android:imeOptions="actionGo"
+                android:importantForAutofill="no"
+                android:inputType="textUri"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:singleLine="true"
+                android:textColor="#F3F5F8"
+                android:textColorHint="#6E7886"
+                android:textSize="18sp" />
+
+            <Button
+                android:id="@+id/connect"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginStart="12dp"
+                android:background="@drawable/setup_button"
+                android:minWidth="160dp"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:text="@string/setup_connect"
+                android:textAllCaps="false"
+                android:textColor="@color/setup_button_text"
+                android:textSize="18sp" />
+
+            <Button
+                android:id="@+id/rescan"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginStart="12dp"
+                android:background="@drawable/setup_button"
+                android:minWidth="160dp"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:text="@string/setup_search_again"
+                android:textAllCaps="false"
+                android:textColor="@color/setup_button_text"
+                android:textSize="18sp" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/setup_address_help"
+            android:textColor="#8D97A5"
+            android:textSize="14sp" />
     </LinearLayout>
-</LinearLayout>
+</ScrollView>

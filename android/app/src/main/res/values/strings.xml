@@ -1,14 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DVBZig TV</string>
-    <string name="setup_title">Connect to DVBZig</string>
+    <string name="setup_title_first">Set up DVBZig TV</string>
+    <string name="setup_title_change">Change DVBZig server</string>
+    <string name="setup_step_choose">Choose a server</string>
+    <string name="setup_step_sign_in">Sign in</string>
     <string name="setup_searching">Looking for DVBZig on your network…</string>
-    <string name="setup_found">DVBZig servers on your network</string>
-    <string name="setup_none">No DVBZig server answered. Type its address below.</string>
+    <string name="setup_found">Pick your DVBZig server. You sign in to it next.</string>
+    <string name="setup_none">No DVBZig server answered on your network. Type its address below.</string>
     <string name="setup_address_hint">192.168.0.10:6565</string>
-    <string name="setup_address_label">Server address</string>
+    <string name="setup_address_label">Or type its address</string>
+    <string name="setup_address_label_alone">Server address</string>
+    <string name="setup_address_help">The IP address or name of the computer running DVBZig. Port 6565 is added unless you type another.</string>
     <string name="setup_connect">Connect</string>
+    <string name="setup_connecting">Connecting…</string>
     <string name="setup_search_again">Search again</string>
+    <string name="setup_searching_button">Searching…</string>
     <string name="setup_checking">Checking %1$s…</string>
-    <string name="setup_failed">Could not reach DVBZig at %1$s (%2$s).</string>
+    <string name="setup_empty">Type the address of the computer running DVBZig.</string>
+    <string name="setup_not_address">“%1$s” is not an address. Type an IP address such as 192.168.0.10, or the server’s name.</string>
+    <string name="setup_server_port">Port %1$d</string>
+    <string name="setup_server_version">DVBZig %1$s</string>
+    <string name="setup_server_current">Your current server</string>
 </resources>

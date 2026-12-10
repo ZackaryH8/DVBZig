@@ -27,7 +27,7 @@ sends the untouched transport stream: it never transcodes or remuxes.
 
 There are three looks, chosen in Settings → Look and remembered on each TV.
 
-**Standard** is DVBZig's own and imitates no receiver:
+**Standard** (the default) is DVBZig's own and imitates no receiver:
 - neutral charcoal, with a near-white block for whatever has focus and blue
   for progress;
 - Home sits over the full-screen picture: sections along the top and a shelf
@@ -36,7 +36,7 @@ There are three looks, chosen in Settings → Look and remembered on each TV.
 - the guide shows two hours, with the part already shown of each current
   programme filled in.
 
-**Slyk** (the default) follows the classic British satellite-box guide:
+**Slyk** follows the classic British satellite-box guide:
 - deep blue glass with white type;
 - a yellow highlight that you move with the arrow keys;
 - the live picture in a mini TV at the top right;
@@ -111,6 +111,10 @@ The bridge (protocol version 1) is described in
 - `appUpdates` (`check`, `install`, `setAutomatic`, `subscribe`) is optional,
   for a host that can update itself. The types are in
   `web/tv/src/lib/player.ts`.
+- `openHostSettings()` and `signedIn()` are optional, for a host with its own
+  server screen: the UI calls `signedIn()` once a viewer is signed in and can
+  watch. `capabilities.remote.keyboard` (for example `'Press OK to type'`)
+  tells the sign-in form how the on-screen keyboard opens.
 
 A host must open `streamUrl` exactly as given, including its query, which lets
 the UI find out that an administrator ended the stream and show their message.
@@ -118,40 +122,60 @@ Report `ended` or `error` when a stream stops; the UI does the rest.
 
 ## Android TV host
 
-There is no Android host in the repository yet. The intended shape:
+`android/` is the Android TV host (Java, Media3 ExoPlayer under a WebView).
+Build it with `npm run build:tv` in `web/`, then `./gradlew assembleDebug` in
+`android/` (see DEVELOPMENT.md).
 
-- **Layout:** one `Activity` with a `FrameLayout` holding a Media3 (ExoPlayer)
-  `PlayerView` with `useController = false`, and on top of it a `WebView` with
-  a transparent background that loads `http://<server>:6565/tv/`. The web UI
-  is the skin, so no ExoPlayer controls are shown.
-- **Bridge:** inject the `window.dvbzigTV` script with
-  `WebViewCompat.addDocumentStartJavaScript` and receive calls through
-  `WebViewCompat.addWebMessageListener`, or `@JavascriptInterface`. Send
-  player events back with `evaluateJavascript("window.__dvbzigTVEvent(…)")`,
-  as the Linux host does.
-- **Video rectangle:** in `setVideoRect`, multiply CSS pixels by the
-  WebView's density and apply them as the `PlayerView`'s layout params.
-- **Remote:** in `dispatchKeyEvent`, map these key codes to
-  `window.__dvbzigTVRemote(...)`:
-  - `KEYCODE_GUIDE`, `KEYCODE_INFO`, `KEYCODE_MENU`;
-  - `KEYCODE_PROG_RED`, `KEYCODE_PROG_GREEN`, `KEYCODE_PROG_YELLOW`,
-    `KEYCODE_PROG_BLUE`;
-  - `KEYCODE_CHANNEL_UP`, `KEYCODE_CHANNEL_DOWN`;
-  - `KEYCODE_CAPTIONS`;
-  - `KEYCODE_BACK`.
+- **Layout:** one `Activity` holding a `PlayerView` with no controls, and over
+  it a transparent `WebView` showing `<server>/tv/`. The UI's files come from
+  a copy bundled in the APK, so the app always matches its own bridge; the
+  page keeps the server's origin, so `/api`, the session cookie and stream
+  URLs work unchanged.
+- **Bridge:** `window.dvbzigTV` is injected at document start, scoped to the
+  paired server's origin. Only that origin's page can drive the player, and
+  only streams from that origin under `/api/v1/channels/` are played.
+- **Video rectangle:** `setVideoRect` converts CSS pixels to device pixels
+  and moves the `PlayerView`.
+- **Remote:** GUIDE, INFO, MENU, the colour keys, CH+/CH−, CAPTIONS and the
+  media keys become remote commands; the D-pad, OK and digits stay ordinary
+  key events. The Shield remote has no GUIDE or HOME key, so holding OK opens
+  the guide and holding BACK opens Home. OK in a text box opens Android's
+  on-screen keyboard (the page focusing a box never does), and the sign-in
+  form says so.
+- **Playback:** raw MPEG-TS through `ProgressiveMediaSource`, with
+  `FLAG_ALLOW_NON_IDR_KEYFRAMES` and `FLAG_DETECT_ACCESS_UNITS` and a short
+  buffer for quick channel changes. Platform decoders come first, with
+  Media3's FFmpeg extension for MPEG-1 Layer II and anything else missing.
+- **Choosing the server** is two steps. Step 1 is the app's own screen: the
+  DVBZig servers SSDP finds, as cards, or a typed address, checked with
+  `/api/v1/me` before going on. Step 2 is the TV UI's sign-in, loaded as
+  `/tv/?pairing=1`, where BACK returns to step 1. The server becomes the
+  default only when the page calls `signedIn()` on the bridge; from then on
+  the app opens straight to TV. Step 1 also opens from Settings → DVBZig
+  server, from the sign-in form, and from the "Cannot connect" screen;
+  backing out of it keeps the old default.
 
-  Let the D-pad and digit keys reach the WebView as ordinary key events.
-- **Playback:**
-  - Use `ProgressiveMediaSource` with `DefaultExtractorsFactory`.
-  - Set TS flags `FLAG_ALLOW_NON_IDR_KEYFRAMES` and
-    `FLAG_DETECT_ACCESS_UNITS`, so playback can start on the keyframe DVBZig
-    primes the stream with.
-  - Use a short `DefaultLoadControl` buffer for fast channel changes.
-- **Audio:** standard-definition channels use MPEG-1 Layer II audio. Not
-  every Android TV device decodes it, so bundle Media3's FFmpeg decoder
-  extension as a fallback.
-- **Subtitles:** Media3 decodes DVB bitmap subtitles. `setSubtitles` maps to
-  enabling or disabling the text track in `TrackSelectionParameters`.
+### When DVBZig is not answering
+
+The TV UI tells a server that is down apart from one that wants a sign-in:
+
+- At start-up it shows **Cannot connect to DVBZig** with the address, rather
+  than the sign-in form, and tries again by itself (after 3, 5, 10, 20, then
+  every 30 seconds), at once when the network comes back or the app returns
+  to the screen, or when **Try again now** is chosen. In the app,
+  **Change server** opens the server screen.
+- If the connection drops while watching, live TV shows **No connection**
+  instead of **No picture**, keeps trying, and tunes the same channel again
+  when DVBZig is back. Other pages show a message.
+- A proxy in front of DVBZig answering 502–504 counts as DVBZig being down.
+- The app's own messages name the cause where they can: nothing listening
+  on the port, an address the TV cannot reach, an unknown name, a name
+  missing from `DVBZIG_ALLOWED_HOSTS`, or a TV outside
+  `DVBZIG_TRUSTED_NETWORKS` (streams only). For a refused stream they use
+  DVBZig's own reason: every tuner busy, no signal lock, or a channel that
+  needs a rescan.
+- If Android stops the WebView's renderer to free memory, the app loads the
+  UI again instead of closing.
 
 ### Updates
 

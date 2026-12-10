@@ -2,6 +2,7 @@ package io.github.zackaryh8.dvbzig.tv;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
 import android.net.Uri;
 
 import java.net.HttpURLConnection;
@@ -67,17 +68,40 @@ final class Server {
         return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 
-    /** Blocking: true when {@code /healthz} answers 200. Throws with a readable reason otherwise. */
-    static void check(String origin) throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL(origin + "/healthz").openConnection();
-        connection.setConnectTimeout(4000);
-        connection.setReadTimeout(4000);
-        connection.setInstanceFollowRedirects(false);
+    /** False when the TV has no network connection at all. */
+    static boolean online(Context context) {
+        ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
+        return connectivity == null || connectivity.getActiveNetwork() != null;
+    }
+
+    /**
+     * Blocking: returns when {@code origin} is a DVBZig server, and throws
+     * with a sentence for the person holding the remote otherwise. Asks for
+     * the signed-in user, which DVBZig answers with JSON whether or not this
+     * TV is signed in, and anything else does not.
+     */
+    static void check(String origin) throws ConnectionProblem {
+        Uri uri = Uri.parse(origin);
+        String host = uri.getHost() == null ? origin : uri.getHost();
+        HttpURLConnection connection = null;
         try {
+            connection = (HttpURLConnection) new URL(origin + "/api/v1/me").openConnection();
+            connection.setConnectTimeout(4000);
+            connection.setReadTimeout(4000);
+            connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
+            connection.setRequestProperty("Accept", "application/json");
             int code = connection.getResponseCode();
-            if (code != 200) throw new Exception("HTTP " + code);
+            String type = connection.getContentType();
+            boolean json = type != null && type.toLowerCase(Locale.ROOT).startsWith("application/json");
+            if ((code == 200 || code == 401) && json) return;
+            throw new ConnectionProblem(ConnectionProblem.forStatus(code, host));
+        } catch (ConnectionProblem problem) {
+            throw problem;
+        } catch (Exception error) {
+            throw new ConnectionProblem(ConnectionProblem.describe(error, host, effectivePort(uri)));
         } finally {
-            connection.disconnect();
+            if (connection != null) connection.disconnect();
         }
     }
 }

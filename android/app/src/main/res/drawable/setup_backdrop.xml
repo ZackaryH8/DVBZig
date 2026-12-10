@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The Standard look background, as in web/tv/src/theme-standard.css. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android">
-    <gradient android:angle="270" android:startColor="#1564B8" android:endColor="#062B66" />
+    <solid android:color="#101318" />
 </shape>

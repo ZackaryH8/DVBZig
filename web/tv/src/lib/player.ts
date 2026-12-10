@@ -78,6 +78,8 @@ export interface HostRemote {
 	home?: string;
 	colourKeys?: boolean;
 	infoKey?: boolean;
+	/** How to bring up the on-screen keyboard in a text box, for example 'Press OK to type'. */
+	keyboard?: string;
 }
 
 export type PlayerAvailability = 'available' | 'unavailable' | 'incompatible';
@@ -119,6 +121,11 @@ export interface DvbzigTVHostBridge {
 	setAudioDescription?(enabled: boolean): Promise<void> | void;
 	/** Optional: an app host's own screen for choosing the DVBZig server. */
 	openHostSettings?(): Promise<void> | void;
+	/**
+	 * Optional: a viewer is signed in and can watch. An app host that is
+	 * setting up keeps this server as its default from now on.
+	 */
+	signedIn?(): Promise<void> | void;
 	/** Optional: an app host that can update itself. */
 	appUpdates?: HostAppUpdates;
 	subscribe(listener: (event: PlaybackEvent) => void): (() => void) | void;

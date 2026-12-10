@@ -7,9 +7,9 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.Locale;
-import java.util.Set;
+import java.util.Map;
 
 /**
  * Finds DVBZig servers with one SSDP M-SEARCH. DVBZig answers as a UPnP
@@ -19,9 +19,9 @@ import java.util.Set;
 final class Discovery {
     private Discovery() {}
 
-    /** Blocking; returns origins in the order they answered. */
-    static Set<String> search(int timeoutMs) {
-        Set<String> found = new LinkedHashSet<>();
+    /** Blocking; returns origin → version (empty when not given), in the order they answered. */
+    static Map<String, String> search(int timeoutMs) {
+        Map<String, String> found = new LinkedHashMap<>();
         byte[] request = ("M-SEARCH * HTTP/1.1\r\n"
                 + "HOST: 239.255.255.250:1900\r\n"
                 + "MAN: \"ssdp:discover\"\r\n"
@@ -44,8 +44,8 @@ final class Discovery {
                 } catch (SocketTimeoutException timeout) {
                     break;
                 }
-                String origin = parse(new String(reply.getData(), 0, reply.getLength(), StandardCharsets.US_ASCII));
-                if (origin != null) found.add(origin);
+                String[] server = parse(new String(reply.getData(), 0, reply.getLength(), StandardCharsets.US_ASCII));
+                if (server != null) found.putIfAbsent(server[0], server[1]);
             }
         } catch (Exception ignored) {
             // No network, or multicast is blocked: the person types the address.
@@ -53,7 +53,8 @@ final class Discovery {
         return found;
     }
 
-    static String parse(String reply) {
+    /** {origin, version} from one SSDP reply, or null when it is not DVBZig. */
+    static String[] parse(String reply) {
         String server = null;
         String location = null;
         for (String line : reply.split("\r\n")) {
@@ -64,9 +65,13 @@ final class Discovery {
             if (name.equals("SERVER")) server = value;
             else if (name.equals("LOCATION")) location = value;
         }
-        if (server == null || location == null || !server.toLowerCase(Locale.ROOT).contains("dvbzig/")) return null;
+        int product = server == null ? -1 : server.toLowerCase(Locale.ROOT).indexOf("dvbzig/");
+        if (product < 0 || location == null) return null;
         Uri uri = Uri.parse(location);
         if (uri.getHost() == null) return null;
-        return Server.normalise(uri.getScheme() + "://" + uri.getHost() + (uri.getPort() >= 0 ? ":" + uri.getPort() : ""));
+        String origin = Server.normalise(uri.getScheme() + "://" + uri.getHost() + (uri.getPort() >= 0 ? ":" + uri.getPort() : ""));
+        if (origin == null) return null;
+        String version = server.substring(product + "dvbzig/".length()).split("[\\s,;]", 2)[0];
+        return new String[] {origin, version};
     }
 }

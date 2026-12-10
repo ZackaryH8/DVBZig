@@ -1,20 +1,25 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import AlertBox from './components/AlertBox.svelte';
-	import TopBar from './components/TopBar.svelte';
+	import Notice from './components/Notice.svelte';
 	import BrowserVideo from './lib/BrowserVideo.svelte';
 	import { digitEntry } from './lib/digits.svelte';
 	import { commandFromKeyboard, isRemoteCommand, type RemoteCommand } from './lib/remote';
 	import {
 		channelByNumber,
 		establishSession,
+		hostServerPicker,
 		nativeVideo,
+		openServerPicker,
+		pairing,
 		player,
+		reconnectNow,
 		restoreLocalState,
 		playbackEvent,
 		retryCatalogue,
 		rx,
 		signOut,
+		type AlertAction,
 	} from './lib/receiver.svelte';
 	import { offerAppUpdate, watchAppUpdates } from './lib/updates.svelte';
 	import Guide from './views/Guide.svelte';
@@ -31,15 +36,76 @@
 		typeKey?(key: string): boolean;
 	}
 
+	interface NoticeContent {
+		title: string;
+		heading?: string;
+		body: string;
+		status?: string;
+		actions?: AlertAction[];
+	}
+
 	let view: View | undefined = $state();
 	let alertBox: { handle(command: RemoteCommand): void } | undefined = $state();
+	let noticeBox: { handle(command: RemoteCommand): void } | undefined = $state();
 
 	const ready = $derived(Boolean(rx.user && !rx.user.must_change_password && rx.catalogueLoaded && rx.channels.length));
 	const digitMatch = $derived(digitEntry.digits ? channelByNumber(Number(digitEntry.digits)) : null);
+	const server = window.location.host;
+	const changeServer: AlertAction[] = hostServerPicker ? [{ label: 'Change server', run: openServerPicker }] : [];
+
+	/// Everything short of live TV and its pages: one message, with choices.
+	/// Null for the splash, the sign-in form, and once channels are ready.
+	const notice = $derived.by((): NoticeContent | null => {
+		if (rx.booting) return null;
+		// Before the channels are in, a lost server is the whole story. After
+		// that live TV keeps going and says so itself.
+		if (rx.link.down && !rx.catalogueLoaded) {
+			const proxied = rx.link.status > 0;
+			return {
+				title: 'Live TV',
+				heading: rx.link.offline ? 'This TV is offline' : 'Cannot connect to DVBZig',
+				body: rx.link.offline
+					? 'This TV has lost its network connection. Check the network cable or Wi-Fi.'
+					: proxied
+						? `The web server in front of DVBZig at ${server} answered, but DVBZig itself did not (HTTP ${rx.link.status}). Check that DVBZig is running.`
+						: `DVBZig is not answering at ${server}. Check that the server is switched on and on the same network as this TV.`,
+				status: rx.link.trying || !rx.link.retryIn ? 'Connecting…' : `Trying again in ${rx.link.retryIn} s`,
+				actions: [{ label: 'Try again now', run: reconnectNow }, ...changeServer],
+			};
+		}
+		if (!rx.user) return null;
+		if (rx.user.must_change_password) {
+			return {
+				title: 'Welcome',
+				heading: 'Finish setting up DVBZig first',
+				body: 'This account still has its first-time password. Open the DVBZig web console on a computer or phone, choose a new password, then come back here.',
+				actions: [{ label: 'Sign out', run: () => void signOut() }],
+			};
+		}
+		if (!rx.catalogueLoaded) {
+			return rx.catalogueError
+				? {
+						title: 'Live TV',
+						heading: 'Cannot load your channels',
+						body: rx.catalogueError,
+						actions: [{ label: 'Try again', run: () => void retryCatalogue() }, ...changeServer],
+					}
+				: { title: 'Live TV', body: 'Loading your channels…' };
+		}
+		if (!rx.channels.length) {
+			return {
+				title: 'Live TV',
+				heading: 'No channels yet',
+				body: `DVBZig has not found any channels. Open the DVBZig web console at ${server} on a computer or phone and run the channel scan, then come back here.`,
+				actions: [{ label: 'Check again', run: () => void retryCatalogue() }],
+			};
+		}
+		return null;
+	});
 
 	function handleCommand(command: RemoteCommand) {
 		if (!ready) {
-			if (command.type === 'select' && rx.catalogueError) void retryCatalogue();
+			noticeBox?.handle(command);
 			return;
 		}
 		if (rx.alert) {
@@ -58,7 +124,8 @@
 	}
 
 	function keydown(event: KeyboardEvent) {
-		if (!rx.user || event.target instanceof HTMLInputElement) return;
+		// The sign-in form handles its own keys.
+		if (event.target instanceof HTMLInputElement || !(rx.user || notice)) return;
 		// Search takes letters from a real keyboard before they become shortcuts.
 		if (ready && !rx.alert && rx.surface === 'search' && view?.typeKey?.(event.key)) {
 			event.preventDefault();
@@ -104,7 +171,9 @@
 		const unwatchUpdates = watchAppUpdates();
 		const hostRemote = (event: Event) => {
 			const command = (event as CustomEvent<unknown>).detail;
-			if (rx.user && isRemoteCommand(command)) handleCommand(command);
+			if ((rx.user || notice) && isRemoteCommand(command)) handleCommand(command);
+			// Setting up: BACK from signing in goes back to step 1, the server list.
+			else if (pairing && !rx.user && isRemoteCommand(command) && command.type === 'back') openServerPicker();
 		};
 		window.addEventListener('dvbzig-tv-remote', hostRemote);
 		return () => {
@@ -123,36 +192,10 @@
 		{#if rx.booting}
 			<div class="rx-backdrop"></div>
 			<div class="splash"><span class="rx-mark">DVBZig<span>TV</span></span><p>Connecting…</p></div>
+		{:else if notice}
+			<Notice bind:this={noticeBox} {...notice} />
 		{:else if !rx.user}
 			<SignIn />
-		{:else if rx.user.must_change_password}
-			<div class="rx-backdrop"></div>
-			<TopBar title="Welcome" />
-			<div class="notice">
-				<h1>Finish setting up DVBZig first</h1>
-				<p>This account still has its first-time password. Open the DVBZig web console on a computer or phone, choose a new password, then come back here.</p>
-				<button class="rx-row chosen" onclick={() => void signOut()}><span class="grow">Sign out</span></button>
-			</div>
-		{:else if !rx.catalogueLoaded}
-			<div class="rx-backdrop"></div>
-			<TopBar title="Live TV" />
-			<div class="notice">
-				{#if rx.catalogueError}
-					<h1>Cannot load your channels</h1>
-					<p>{rx.catalogueError}</p>
-					<button class="rx-row chosen" onclick={() => void retryCatalogue()}><span class="grow">Try again</span></button>
-				{:else}
-					<p>Loading your channels…</p>
-				{/if}
-			</div>
-		{:else if !rx.channels.length}
-			<div class="rx-backdrop"></div>
-			<TopBar title="Live TV" />
-			<div class="notice">
-				<h1>No channels yet</h1>
-				<p>DVBZig has not found any channels. Open the DVBZig web console at <b>{window.location.host}</b> on a computer or phone and run the channel scan, then come back here.</p>
-				<button class="rx-row chosen" onclick={() => void retryCatalogue()}><span class="grow">Check again</span></button>
-			</div>
 		{:else}
 			<!-- Live TV stays underneath every page, as on a box. -->
 			{#if rx.surface === 'live'}
@@ -188,10 +231,6 @@
 	.splash .rx-mark { position: static; transform: none; font-size: 8cqh; }
 	.splash .rx-mark span { font-size: 4cqh; vertical-align: 2.4cqh; }
 	.splash p { margin: 0; color: var(--rx-soft); font-size: 2.6cqh; }
-
-	.notice { position: absolute; left: 22cqw; right: 22cqw; top: 26cqh; padding: 3.5cqh 3cqw; border: 1px solid var(--rx-line); background: linear-gradient(180deg, #1564b8f2, #0a3f87f2); box-shadow: 0 2cqh 6cqh #0008; }
-	.notice h1 { margin: 0 0 1.5cqh; font-size: 3.4cqh; font-weight: 600; }
-	.notice p { margin: 0 0 2.5cqh; font-size: 2.5cqh; line-height: 1.45; }
 
 	.digits {
 		position: absolute;

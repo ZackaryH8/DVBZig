@@ -62,38 +62,71 @@ export interface Programme {
 }
 
 export class ViewerApiError extends Error {
-	constructor(public readonly status: number, message: string) {
+	constructor(
+		public readonly status: number,
+		message: string,
+		/// DVBZig itself did not answer: no connection, no reply in time, or a
+		/// proxy in front of it reporting that it is down. Status 0 when
+		/// nothing answered at all.
+		public readonly unreachable = false,
+	) {
 		super(message);
 	}
 }
 
 const V1 = '/api/v1';
+/// A powered-off host can leave a connection attempt hanging for minutes.
+const REQUEST_TIMEOUT_MS = 15_000;
 
 export const SESSION_ENDED_EVENT = 'dvbzig-tv-session-ended';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-	const response = await fetch(path, {
-		credentials: 'same-origin',
-		headers: { 'Content-Type': 'application/json', ...init?.headers },
-		...init,
-	});
-	if (!response.ok) {
-		// A session that ends mid-way (expiry, sign-out elsewhere) sends the
-		// TV back to its sign-in screen instead of failing quietly.
-		if (response.status === 401 && !path.endsWith('/me') && !path.endsWith('/auth/login')) {
-			window.dispatchEvent(new Event(SESSION_ENDED_EVENT));
+	const deadline = new AbortController();
+	const timer = setTimeout(() => deadline.abort(), REQUEST_TIMEOUT_MS);
+	try {
+		let response: Response;
+		try {
+			response = await fetch(path, {
+				credentials: 'same-origin',
+				...init,
+				headers: { 'Content-Type': 'application/json', ...init?.headers },
+				signal: deadline.signal,
+			});
+		} catch {
+			throw new ViewerApiError(0, deadline.signal.aborted ? 'DVBZig did not answer in time.' : 'DVBZig did not answer.', true);
 		}
-		const payload = (await response.json().catch(() => null)) as {
-			error?: string;
-		} | null;
-		throw new ViewerApiError(
-			response.status,
-			payload?.error ?? `Request failed (${response.status})`,
-		);
+		if (!response.ok) {
+			// A session that ends mid-way (expiry, sign-out elsewhere) sends the
+			// TV back to its sign-in screen instead of failing quietly.
+			if (response.status === 401 && !path.endsWith('/me') && !path.endsWith('/auth/login')) {
+				window.dispatchEvent(new Event(SESSION_ENDED_EVENT));
+			}
+			const payload = (await response.json().catch(() => null)) as {
+				error?: string;
+			} | null;
+			// DVBZig's own errors are JSON; a bare 502–504 comes from a proxy
+			// whose upstream, DVBZig, is not answering.
+			const proxied = !payload?.error && response.status >= 502 && response.status <= 504;
+			const fallback =
+				response.status === 421
+					? `DVBZig does not answer to the name ${window.location.hostname}. Use its IP address, or add the name to DVBZIG_ALLOWED_HOSTS.`
+					: `Request failed (${response.status})`;
+			throw new ViewerApiError(response.status, payload?.error ?? fallback, proxied);
+		}
+		if (response.status === 204) return undefined as T;
+		try {
+			return (await response.json()) as T;
+		} catch (error) {
+			if (error instanceof SyntaxError) throw new ViewerApiError(response.status, 'DVBZig sent a reply this TV could not read.');
+			// Cut off part-way, or timed out while the body arrived.
+			throw new ViewerApiError(0, 'DVBZig stopped answering.', true);
+		}
+	} finally {
+		clearTimeout(timer);
 	}
-	if (response.status === 204) return undefined as T;
-	return response.json() as Promise<T>;
 }
+
+export const isUnreachable = (error: unknown) => error instanceof ViewerApiError && error.unreachable;
 
 /**
  * The guide endpoint intentionally accepts the database's canonical

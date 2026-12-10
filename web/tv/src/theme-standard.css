@@ -171,6 +171,9 @@
 .rx-stage[data-theme='standard'] .box .go { border-radius: var(--st-radius); }
 .rx-stage[data-theme='standard'] .box .go:focus,
 .rx-stage[data-theme='standard'] .box .go:hover { background: var(--st-focus); color: var(--rx-ink); }
+.rx-stage[data-theme='standard'] .box .other { border-color: var(--st-edge); border-radius: var(--st-radius); }
+.rx-stage[data-theme='standard'] .box .other:focus,
+.rx-stage[data-theme='standard'] .box .other:hover { border-color: var(--st-focus); background: var(--st-focus); color: var(--rx-ink); }
 
 /* ---- inside pages ---------------------------------------------------------- */
 

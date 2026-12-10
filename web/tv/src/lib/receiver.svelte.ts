@@ -14,7 +14,7 @@ import {
 	MINUTE,
 	type Entry,
 } from '../../../src/lib/guide-grid';
-import { newViewerToken, SESSION_ENDED_EVENT, streamUrl, viewerApi, ViewerApiError, type Channel, type CurrentUser } from './dvbzig';
+import { isUnreachable, newViewerToken, SESSION_ENDED_EVENT, streamUrl, viewerApi, ViewerApiError, type Channel, type CurrentUser } from './dvbzig';
 import { getHostPlayer, type PlaybackEvent, type PlaybackState } from './player';
 import { tvTime } from './time';
 
@@ -84,10 +84,23 @@ export const hostRemote = {
 	...(nativeVideo ? player.capabilities?.remote : undefined),
 };
 export const hostSubtitles = videoSupported && Boolean(player.capabilities?.subtitles);
+/** The app host has its own screen for choosing another DVBZig server. */
+export const hostServerPicker = nativeVideo && typeof window.dvbzigTV?.openHostSettings === 'function';
+
+/**
+ * The app host is setting up: this server was just picked and is not its
+ * default until someone signs in (step 2 of 2; step 1 is the host's own
+ * server list).
+ */
+export const pairing = hostServerPicker && new URLSearchParams(window.location.search).has('pairing');
+
+export function openServerPicker() {
+	if (hostServerPicker) void Promise.resolve(window.dvbzigTV?.openHostSettings?.()).catch(() => undefined);
+}
 /** The player can mix in audio description. */
 export const hostAudioDescription = videoSupported && Boolean(player.capabilities?.audioTracks) && typeof player.setAudioDescription === 'function';
 
-const defaultPrefs: Preferences = { bannerSeconds: 5, clock24: false, subtitles: false, audioDescription: false, theme: 'classic' };
+const defaultPrefs: Preferences = { bannerSeconds: 5, clock24: false, subtitles: false, audioDescription: false, theme: 'standard' };
 
 export const rx = $state({
 	user: null as CurrentUser | null,
@@ -116,6 +129,19 @@ export const rx = $state({
 	alert: null as Alert | null,
 	/// The element the native video should fill. Null means full screen.
 	videoTarget: null as HTMLElement | null,
+	/// Whether DVBZig is answering. While it is not, what is on screen stays
+	/// and the TV keeps trying by itself.
+	link: {
+		down: false,
+		/// An attempt to reach DVBZig is on its way.
+		trying: false,
+		/// Seconds until the next attempt.
+		retryIn: 0,
+		/// The TV itself has no network connection.
+		offline: typeof navigator !== 'undefined' && navigator.onLine === false,
+		/// A proxy's status code, when one answered for DVBZig.
+		status: 0,
+	},
 });
 
 // ---- persistence -------------------------------------------------------
@@ -228,7 +254,8 @@ async function loadCatalogue() {
 		void guide.ensure(Date.now() - HOUR, Date.now() + 3 * HOUR);
 		if (rx.current) void tune(rx.current, { quiet: true });
 	} catch (error) {
-		rx.catalogueError = error instanceof Error ? error.message : 'Unable to load your channels.';
+		if (isUnreachable(error)) lostConnection(error);
+		else rx.catalogueError = error instanceof Error ? error.message : 'Unable to load your channels.';
 	}
 }
 
@@ -309,7 +336,12 @@ export function playbackEvent(event: PlaybackEvent) {
 async function explainEnd() {
 	const generation = tuneGeneration;
 	if (!viewer || !rx.user) return;
-	const notice = await viewerApi.streamNotice(viewer).catch(() => null);
+	const notice = await viewerApi.streamNotice(viewer).catch((error: unknown) => {
+		// The stream stopped because DVBZig went away: say so, and pick the
+		// channel up again when it is back.
+		if (isUnreachable(error) && generation === tuneGeneration) lostConnection(error);
+		return null;
+	});
 	// The viewer may have changed channel while this was on its way.
 	if (!notice?.ended || generation !== tuneGeneration || rx.playback !== 'error') return;
 	rx.endedByAdmin = true;
@@ -396,8 +428,9 @@ class GuideData {
 				const { programmes } = await viewerApi.guide(new Date(index * CHUNK_MS), new Date((index + 1) * CHUNK_MS));
 				if (mergeInto(this.#store, this.#known, programmes)) this.version += 1;
 				this.#loaded.set(index, Date.now());
-			} catch {
+			} catch (error) {
 				// A missing chunk reads as "No information" and is retried later.
+				if (isUnreachable(error)) lostConnection(error);
 			} finally {
 				this.pending -= 1;
 			}
@@ -555,17 +588,26 @@ function startTicking() {
 }
 
 export async function establishSession() {
-	rx.booting = true;
+	// A retry keeps the "cannot connect" screen up instead of flashing the splash.
+	if (!rx.link.down) rx.booting = true;
 	try {
-		rx.user = await viewerApi.me();
-		if (!rx.user.must_change_password) {
+		const user = await viewerApi.me();
+		rx.user = user;
+		reachable();
+		if (!user.must_change_password) {
+			if (nativeVideo) void Promise.resolve(window.dvbzigTV?.signedIn?.()).catch(() => undefined);
 			startTicking();
 			await loadCatalogue();
 		}
 	} catch (error) {
-		rx.user = null;
-		if (!(error instanceof ViewerApiError && error.status === 401)) {
-			rx.signInError = error instanceof Error ? `Cannot reach DVBZig: ${error.message}` : 'Cannot reach DVBZig.';
+		if (isUnreachable(error)) {
+			lostConnection(error);
+		} else {
+			reachable();
+			rx.user = null;
+			if (!(error instanceof ViewerApiError && error.status === 401)) {
+				rx.signInError = `DVBZig reported a problem: ${error instanceof Error ? error.message : 'unknown error'}`;
+			}
 		}
 	} finally {
 		rx.booting = false;
@@ -578,10 +620,123 @@ export async function signIn(username: string, password: string) {
 		await viewerApi.login(username, password);
 		write(KEYS.username, username);
 	} catch (error) {
-		rx.signInError = error instanceof ViewerApiError && error.status === 401 ? 'That username or password is not right.' : error instanceof Error ? error.message : 'Sign-in failed.';
+		rx.signInError =
+			error instanceof ViewerApiError && error.status === 401
+				? 'That username or password is not right.'
+				: isUnreachable(error)
+					? 'DVBZig did not answer. Check that the server is running, then try again.'
+					: error instanceof Error
+						? error.message
+						: 'Sign-in failed.';
 		return;
 	}
 	await establishSession();
+}
+
+// ---- connection --------------------------------------------------------
+
+/// Seconds between attempts to reach DVBZig again, growing while it stays away.
+const RETRY_SECONDS = [3, 5, 10, 20, 30];
+let retryStep = 0;
+let retryDue = 0;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let countdown: ReturnType<typeof setInterval> | undefined;
+
+/// DVBZig stopped answering. Whatever is on screen stays, and the TV tries
+/// again by itself until it is back.
+function lostConnection(error: unknown) {
+	rx.link.status = error instanceof ViewerApiError ? error.status : 0;
+	if (rx.link.down) return;
+	rx.link.down = true;
+	retryStep = 0;
+	// Live TV says so in its "No picture" panel; radio and the other pages
+	// only get this.
+	if (rx.catalogueLoaded && (rx.surface !== 'live' || (rx.current && isRadio(rx.current)))) say('Lost the connection to DVBZig. Reconnecting…', 6);
+	if (!rx.link.trying) scheduleRetry();
+}
+
+function scheduleRetry() {
+	const seconds = RETRY_SECONDS[Math.min(retryStep, RETRY_SECONDS.length - 1)];
+	retryStep += 1;
+	retryDue = Date.now() + seconds * 1000;
+	rx.link.retryIn = seconds;
+	clearTimeout(retryTimer);
+	retryTimer = setTimeout(() => {
+		retryTimer = undefined;
+		void reconnect();
+	}, seconds * 1000);
+	countdown ??= setInterval(() => {
+		rx.link.retryIn = Math.max(0, Math.ceil((retryDue - Date.now()) / 1000));
+	}, 1000);
+}
+
+function stopRetrying() {
+	clearTimeout(retryTimer);
+	retryTimer = undefined;
+	clearInterval(countdown);
+	countdown = undefined;
+	retryStep = 0;
+	rx.link.down = false;
+	rx.link.status = 0;
+}
+
+/// DVBZig answered again.
+function reachable() {
+	if (!rx.link.down) return;
+	stopRetrying();
+	if (!rx.catalogueLoaded) return;
+	say('Reconnected to DVBZig');
+	void guide.ensure(Date.now() - HOUR, Date.now() + 3 * HOUR);
+	// Pick up the channel the lost connection stopped.
+	if (rx.current && rx.playback === 'error' && !rx.endedByAdmin) void tune(rx.current, { quiet: true });
+}
+
+async function reconnect() {
+	if (!rx.link.down || rx.link.trying) return;
+	clearTimeout(retryTimer);
+	retryTimer = undefined;
+	rx.link.trying = true;
+	try {
+		if (!rx.catalogueLoaded) {
+			await establishSession();
+			return;
+		}
+		try {
+			await viewerApi.me();
+			reachable();
+		} catch (error) {
+			if (isUnreachable(error)) {
+				lostConnection(error);
+			} else {
+				reachable();
+				if (error instanceof ViewerApiError && error.status === 401) endSession();
+			}
+		}
+	} finally {
+		rx.link.trying = false;
+		if (rx.link.down && retryTimer === undefined) scheduleRetry();
+	}
+}
+
+/// Try straight away: the person asked, the network came back, or the app
+/// returned to the screen.
+export function reconnectNow() {
+	if (!rx.link.down) return;
+	retryStep = 0;
+	void reconnect();
+}
+
+if (typeof window !== 'undefined') {
+	window.addEventListener('online', () => {
+		rx.link.offline = false;
+		reconnectNow();
+	});
+	window.addEventListener('offline', () => {
+		rx.link.offline = true;
+	});
+	document.addEventListener('visibilitychange', () => {
+		if (document.visibilityState === 'visible') reconnectNow();
+	});
 }
 
 function forgetSession() {
@@ -596,6 +751,8 @@ function forgetSession() {
 	rx.catalogueLoaded = false;
 	rx.alert = null;
 	guide.clear();
+	// Signed out is signed out, even if DVBZig was not there to hear it.
+	stopRetrying();
 }
 
 export async function signOut() {
@@ -605,10 +762,12 @@ export async function signOut() {
 	forgetSession();
 }
 
-window.addEventListener(SESSION_ENDED_EVENT, () => {
+function endSession() {
 	if (!rx.user) return;
 	tuneGeneration += 1;
 	void player.stop().catch(() => undefined);
 	forgetSession();
 	rx.signInError = 'You have been signed out. Please sign in again.';
-});
+}
+
+window.addEventListener(SESSION_ENDED_EVENT, endSession);

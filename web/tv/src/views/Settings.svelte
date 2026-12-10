@@ -1,7 +1,21 @@
 <script lang="ts">
 	import Page from '../components/Page.svelte';
 	import type { RemoteCommand } from '../lib/remote';
-	import { browserVideo, hostAudioDescription, hostSubtitles, nativeVideo, pipVideo, player, rx, setPreference, showAlert, signOut, themes } from '../lib/receiver.svelte';
+	import {
+		browserVideo,
+		hostAudioDescription,
+		hostServerPicker,
+		hostSubtitles,
+		nativeVideo,
+		openServerPicker,
+		pipVideo,
+		player,
+		rx,
+		setPreference,
+		showAlert,
+		signOut,
+		themes,
+	} from '../lib/receiver.svelte';
 	import { appUpdate, appUpdateSummary, askToInstall, checkForAppUpdate, setAutomaticUpdates } from '../lib/updates.svelte';
 
 	interface Setting {
@@ -15,7 +29,6 @@
 	}
 
 	const bannerChoices = [3, 5, 8, 15];
-	const hostServerPicker = nativeVideo && typeof window.dvbzigTV?.openHostSettings === 'function';
 	let index = $state(0);
 
 	function appUpdateSettings(): Setting[] {
@@ -112,7 +125,7 @@
 				? 'The DVBZig server this TV is connected to. Press SELECT to choose another.'
 				: 'The DVBZig server this TV is connected to.',
 			value: window.location.host,
-			run: hostServerPicker ? () => void window.dvbzigTV?.openHostSettings?.() : undefined,
+			run: hostServerPicker ? openServerPicker : undefined,
 			disabled: !hostServerPicker,
 		},
 		...appUpdateSettings(),

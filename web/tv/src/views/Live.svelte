@@ -15,6 +15,7 @@
 		isHd,
 		isRadio,
 		neighbour,
+		reconnectNow,
 		rx,
 		say,
 		setPreference,
@@ -127,8 +128,16 @@
 		show();
 	}
 
+	function retry() {
+		if (!rx.current) return;
+		if (rx.link.down) return reconnectNow();
+		if (switchToSecureAddress()) return;
+		void tune(rx.current);
+	}
+
 	function select() {
 		if (rx.playback === 'error' && rx.current) {
+			if (rx.link.down) return reconnectNow();
 			if (switchToSecureAddress()) return;
 			void tune(rx.current);
 			show();
@@ -236,7 +245,17 @@
 	{:else if rx.playback === 'error'}
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="nopicture" onclick={() => { if (rx.current && !switchToSecureAddress()) void tune(rx.current); }}><div class="box"><h1>{rx.endedByAdmin ? 'Stream ended' : 'No picture'}</h1><p>{rx.playbackError || 'This channel could not be played.'}</p>{#if !canSwitchToSecureAddress()}<p class="soft">Press SELECT to {rx.endedByAdmin ? 'watch again' : 'retry'}, or CH+ / CH− to change channel.</p>{/if}</div></div>
+		<div class="nopicture" onclick={retry}>
+			{#if rx.link.down}
+				<div class="box">
+					<h1>{rx.link.offline ? 'This TV is offline' : 'No connection'}</h1>
+					<p>{rx.link.offline ? 'This TV has lost its network connection.' : `Lost the connection to DVBZig at ${window.location.host}.`} {rx.current?.name ?? 'The channel'} will come back by itself when it reconnects.</p>
+					<p class="soft">{rx.link.trying || !rx.link.retryIn ? 'Reconnecting…' : `Trying again in ${rx.link.retryIn} s. Press SELECT to try now.`}</p>
+				</div>
+			{:else}
+				<div class="box"><h1>{rx.endedByAdmin ? 'Stream ended' : 'No picture'}</h1><p>{rx.playbackError || 'This channel could not be played.'}</p>{#if !canSwitchToSecureAddress()}<p class="soft">Press SELECT to {rx.endedByAdmin ? 'watch again' : 'retry'}, or CH+ / CH− to change channel.</p>{/if}</div>
+			{/if}
+		</div>
 	{/if}
 
 	{#if bannerVisible && channel && rx.prefs.theme === 'standard'}
